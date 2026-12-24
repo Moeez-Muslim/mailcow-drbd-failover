@@ -4,8 +4,6 @@
     daemon_reload: true
 
 - name: Apply mailcow config
-  ansible.builtin.command:
-    cmd: docker compose up --detach
-    chdir: "{{ mailcow_directory }}"
+  ansible.builtin.command: mailcow-failover up
   when: inventory_hostname == mailcow_active_node
   changed_when: true

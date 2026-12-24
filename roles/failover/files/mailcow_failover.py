@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import dataclasses
 import enum
+import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -799,8 +800,23 @@ def preflight(cfg: Config) -> None:
 
 
 def start_stack(cfg: Config) -> None:
-    prepare_volumes(cfg)
-    compose(cfg, "up", "--detach", "--remove-orphans", timeout=cfg.start_timeout)
+    RUN_DIR.mkdir(exist_ok=True)
+    with (RUN_DIR / "start.lock").open("w") as lock:
+        # A repair and a command from the operator may come at the same time, and
+        # two runs of Compose undo each other's work.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prepare_volumes(cfg)
+        compose(cfg, "up", "--detach", "--remove-orphans", timeout=cfg.start_timeout)
+
+
+def apply_changes(cfg: Config) -> None:
+    """Bring a running stack in line with its files. Clients wait meanwhile."""
+    load_hold_rules(cfg)
+    hold_clients(cfg)
+    start_stack(cfg)
+    if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):
+        raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
+    release_clients()
 
 
 def wait_until_healthy(cfg: Config, deadline: float) -> bool:
@@ -1662,6 +1678,13 @@ def cmd_maintenance(cfg: Config, args: argparse.Namespace) -> None:
     print(f"maintenance is on: {reason}" if reason else "maintenance is off")
 
 
+def cmd_up(cfg: Config, _args: argparse.Namespace) -> None:
+    """Like `docker compose up -d`, with all volumes on the replicated disk."""
+    require_active(cfg)
+    with maintenance("applying changes"):
+        apply_changes(cfg)
+
+
 def cmd_update(cfg: Config, args: argparse.Namespace) -> None:
     """Run mailcow's update.sh the way a replicated setup needs it."""
     require_active(cfg)
@@ -1672,12 +1695,7 @@ def cmd_update(cfg: Config, args: argparse.Namespace) -> None:
         script = ["./update.sh", "--skip-start", *args.arguments]
         done = subprocess.run(script, cwd=cfg.project_dir, env=env, check=False)
         print("starting mailcow", flush=True)
-        load_hold_rules(cfg)
-        hold_clients(cfg)
-        start_stack(cfg)
-        if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):
-            raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
-        release_clients()
+        apply_changes(cfg)
     if done.returncode != 0:
         raise FailoverError(
             f"update.sh ended with exit code {done.returncode}, mailcow is running again"
@@ -1722,6 +1740,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode = add("maintenance", cmd_maintenance, "pause repairs and health-based failovers")
     mode.add_argument("mode", choices=("on", "off", "show"), nargs="?", default="show")
     mode.add_argument("reason", nargs="?", default="requested by the operator")
+    add("up", cmd_up, "apply changes to mailcow.conf or the Compose files")
     update = add("update", cmd_update, "update mailcow and the standby's images")
     update.add_argument(
         "arguments", nargs=argparse.REMAINDER, help="passed on to mailcow's update.sh"

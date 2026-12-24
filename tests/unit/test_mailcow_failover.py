@@ -304,6 +304,27 @@ class TestLoginBackend:
         mf.probe_login_backend("127.0.0.1", answer(404), timeout=2)
 
 
+def test_the_stack_is_never_started_twice_at_once(cfg, monkeypatch, tmp_path):
+    active, most = 0, 0
+
+    def compose(*_, **__):
+        nonlocal active, most
+        active += 1
+        most = max(most, active)
+        time.sleep(0.05)
+        active -= 1
+
+    monkeypatch.setattr(mf, "RUN_DIR", tmp_path / "run")
+    monkeypatch.setattr(mf, "prepare_volumes", lambda _: None)
+    monkeypatch.setattr(mf, "compose", compose)
+    starts = [threading.Thread(target=mf.start_stack, args=(cfg,)) for _ in range(3)]
+    for start in starts:
+        start.start()
+    for start in starts:
+        start.join()
+    assert most == 1
+
+
 class TestHoldingClients:
     model = {
         "services": {

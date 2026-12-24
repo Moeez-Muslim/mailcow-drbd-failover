@@ -61,7 +61,7 @@
         failover_status.rc == 0 and
         ['here', 'there'] | map('extract', failover_status.stdout | from_json) | select
         | map(attribute='stack') | map(attribute='state', default='')
-        | select('equalto', 'healthy') | length == 1
+        | select('match', 'healthy|maintenance') | length == 1
       retries: "{{ (failover_start_timeout / 10) | int }}"
       delay: 10
   always:
