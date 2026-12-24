@@ -1,0 +1,73 @@
+---
+# The kernel's own DRBD module is version 8. It has no quorum and no third node,
+# so version 9 comes from LINBIT and is built for the running kernel by DKMS.
+- name: Install the packages needed to add a repository
+  ansible.builtin.apt:
+    name: python3-debian
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Add LINBIT's DRBD repository
+  ansible.builtin.deb822_repository:
+    name: linbit-drbd9
+    types: deb
+    uris: https://ppa.launchpadcontent.net/linbit/linbit-drbd9-stack/ubuntu
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: main
+    signed_by: "{{ lookup('ansible.builtin.file', 'linbit-ppa.asc') }}"
+
+- name: Find the installed kernel packages
+  ansible.builtin.command: dpkg-query --show --showformat '${Package}\n' 'linux-image-*'
+  register: drbd_kernel_packages
+  changed_when: false
+
+# The unversioned packages (linux-headers-generic and so on) pull in headers for
+# every later kernel. Without them the next kernel update boots without DRBD 9.
+- name: Install headers for this kernel and the ones that will follow it
+  ansible.builtin.apt:
+    name: "{{ ['linux-headers-' ~ ansible_facts['kernel']] + drbd_header_metapackages }}"
+    update_cache: true
+  vars:
+    drbd_header_metapackages: >-
+      {{ drbd_kernel_packages.stdout_lines
+         | reject('search', '^linux-image-([0-9]|unsigned-|uc-)')
+         | map('regex_replace', '^linux-image-', 'linux-headers-')
+         | unique | list }}
+
+- name: Install DRBD 9
+  ansible.builtin.apt:
+    name:
+      - drbd-dkms
+      - drbd-utils
+
+- name: Load the DRBD module
+  ansible.builtin.command: modprobe drbd
+  register: drbd_modprobe
+  changed_when: false
+  failed_when: false
+
+- name: Read the version of the loaded module
+  ansible.builtin.slurp:
+    src: /sys/module/drbd/version
+  register: drbd_module_version
+  failed_when: false
+
+- name: Make sure it is DRBD 9
+  ansible.builtin.assert:
+    that: (drbd_module_version.content | default('') | b64decode).startswith('9.')
+    fail_msg: >-
+      DRBD 9 is not loaded on {{ inventory_hostname }}.
+      modprobe said: {{ drbd_modprobe.stderr | default('nothing', true) }}.
+      With Secure Boot on, the module has to be signed with an enrolled key first,
+      see docs/troubleshooting.md. If an older DRBD is loaded, unload it or reboot.
+    quiet: true
+
+- name: Load DRBD on boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/drbd.conf
+    content: |
+      drbd
+      drbd_transport_tcp
+    owner: root
+    group: root
+    mode: "0644"

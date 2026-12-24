@@ -1,0 +1,4 @@
+---
+- name: Apply DRBD config
+  ansible.builtin.command: drbdadm adjust {{ drbd_resource }}
+  changed_when: true

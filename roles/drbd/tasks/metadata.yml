@@ -1,0 +1,21 @@
+---
+- name: Look for anything already on the disk
+  ansible.builtin.command: blkid --probe --output value --match-tag TYPE --match-tag PTTYPE {{ drbd_disk }}
+  register: drbd_disk_content
+  changed_when: false
+  failed_when: drbd_disk_content.rc not in [0, 2]
+
+- name: Refuse to touch a disk that is in use
+  ansible.builtin.assert:
+    that: drbd_disk_content.stdout | trim in ['', 'drbd']
+    fail_msg: >-
+      {{ drbd_disk }} on {{ inventory_hostname }} already contains
+      "{{ drbd_disk_content.stdout | trim | replace('\n', ', ') }}". Nothing was changed.
+      Set drbd_disk to an empty disk or partition. If this really is the right one,
+      clear it yourself with: wipefs --all {{ drbd_disk }}
+    quiet: true
+
+- name: Write DRBD metadata to the empty disk
+  ansible.builtin.command: drbdadm create-md --max-peers=7 {{ drbd_resource }}
+  when: drbd_disk_content.stdout | trim == ''
+  changed_when: true

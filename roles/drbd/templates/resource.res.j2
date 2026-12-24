@@ -1,0 +1,56 @@
+# {{ ansible_managed }}
+resource {{ drbd_resource }} {
+    options {
+        # Promotion belongs to drbd-reactor. Without this, anything that opens
+        # the device on the standby would make it active.
+        auto-promote no;
+
+        # Writes need two of the three nodes. A node that is cut off gets I/O
+        # errors at once, so it cannot accept mail the other side never sees.
+        quorum majority;
+        on-no-quorum io-error;
+        on-no-data-accessible io-error;
+        on-suspended-primary-outdated force-secondary;
+    }
+
+    net {
+        # C: a write is finished only when it is on both disks.
+        protocol C;
+        cram-hmac-alg sha256;
+        shared-secret "{{ drbd_shared_secret }}";
+        verify-alg crc32c;
+        ping-int {{ drbd_ping_int }};
+        ping-timeout {{ drbd_ping_timeout }};
+{% for key, value in drbd_net_options.items() %}
+        {{ key }} {{ value }};
+{% endfor %}
+    }
+
+    disk {
+        # A failing disk is dropped, and the node carries on over the network.
+        on-io-error detach;
+{% for key, value in drbd_disk_options.items() %}
+        {{ key }} {{ value }};
+{% endfor %}
+    }
+
+{% for host in groups['mail_nodes'] + groups['witness'] %}
+    on {{ hostvars[host]['ansible_facts']['nodename'] }} {
+        node-id {{ hostvars[host]['drbd_node_id'] }};
+        address {{ hostvars[host]['drbd_address'] }}:{{ drbd_port }};
+        volume 0 {
+            device minor {{ drbd_minor }};
+{% if host in groups['witness'] %}
+            disk none;
+{% else %}
+            disk {{ hostvars[host]['drbd_disk'] }};
+            meta-disk internal;
+{% endif %}
+        }
+    }
+
+{% endfor %}
+    connection-mesh {
+        hosts{% for host in groups['mail_nodes'] + groups['witness'] %} {{ hostvars[host]['ansible_facts']['nodename'] }}{% endfor %};
+    }
+}

@@ -1,0 +1,44 @@
+---
+- name: Do not report installs to LINBIT's usage counter
+  ansible.builtin.replace:
+    path: /etc/drbd.d/global_common.conf
+    regexp: '^(\s*usage-count)\s+\w+;'
+    replace: '\1 no;'
+
+- name: Look for an existing replication secret
+  ansible.builtin.slurp:
+    src: /etc/drbd.d/{{ drbd_resource }}.secret
+  register: drbd_secret_files
+  failed_when: false
+  no_log: true
+
+- name: Agree on one replication secret
+  ansible.builtin.set_fact:
+    drbd_shared_secret: "{{ drbd_known_secrets | first | default(drbd_new_secret, true) }}"
+  vars:
+    drbd_new_secret: >-
+      {{ lookup('ansible.builtin.password', '/dev/null', length=48, chars=['ascii_letters', 'digits']) }}
+    drbd_known_secrets: >-
+      {{ ansible_play_hosts | map('extract', hostvars, ['drbd_secret_files', 'content'])
+         | select('defined') | map('b64decode') | map('trim') | list }}
+  run_once: true
+  no_log: true
+
+- name: Store the replication secret
+  ansible.builtin.copy:
+    dest: /etc/drbd.d/{{ drbd_resource }}.secret
+    content: "{{ drbd_shared_secret }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Write the resource config
+  ansible.builtin.template:
+    src: resource.res.j2
+    dest: /etc/drbd.d/{{ drbd_resource }}.res
+    owner: root
+    group: root
+    mode: "0600"
+    validate: drbdadm --config-file %s sh-nop
+  notify: Apply DRBD config

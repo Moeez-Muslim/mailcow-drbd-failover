@@ -1,0 +1,18 @@
+---
+# TCP port used between all three nodes.
+drbd_port: 7789
+
+# How the two disks are made identical the first time:
+#   full  copy the whole disk once. Safe for any disk, slow for big ones.
+#   skip  treat both disks as already equal. Only for brand new or zeroed disks.
+drbd_initial_sync: full
+
+# A peer that stays silent for ping_int seconds gets one last ping, and is
+# declared dead if it does not answer within ping_timeout tenths of a second.
+drbd_ping_int: 5
+drbd_ping_timeout: 10
+
+# Extra options, written as they are into the net and disk sections.
+# Example: {max-buffers: 20000, sndbuf-size: 10M}
+drbd_net_options: {}
+drbd_disk_options: {}

@@ -1,0 +1,56 @@
+---
+- name: Start the device now and on every boot
+  ansible.builtin.systemd_service:
+    name: drbd@{{ drbd_resource }}.target
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Leave the cluster cleanly on shutdown
+  ansible.builtin.systemd_service:
+    name: drbd-graceful-down.service
+    enabled: true
+    state: started
+
+- name: Apply config changes to the running device
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until all three nodes see each other
+  ansible.builtin.command: drbdsetup status {{ drbd_resource }} --json
+  register: drbd_status
+  changed_when: false
+  until: >-
+    drbd_status.rc == 0 and
+    (drbd_status.stdout | from_json | first).connections
+    | selectattr('connection-state', 'equalto', 'Connected') | length == 2
+  retries: 30
+  delay: 2
+
+- name: See whether this device has ever held data
+  ansible.builtin.set_fact:
+    drbd_is_new: >-
+      {{ (ansible_play_hosts | intersect(groups['mail_nodes'])
+          | map('extract', hostvars, ['drbd_status', 'stdout']) | map('from_json')
+          | map('first') | map(attribute='devices') | map('first')
+          | map(attribute='disk-state') | unique | list) == ['Inconsistent'] }}
+  run_once: true
+
+- name: Treat both new disks as identical
+  ansible.builtin.command: drbdadm new-current-uuid --clear-bitmap {{ drbd_resource }}/0
+  when:
+    - drbd_is_new
+    - drbd_initial_sync == 'skip'
+    - inventory_hostname == groups['mail_nodes'][0]
+  changed_when: true
+
+# --force is only ever used here, on a device where no node has valid data yet.
+- name: Start the first full copy from the first node
+  ansible.builtin.shell: |
+    set -e
+    drbdadm primary --force {{ drbd_resource }}
+    drbdadm secondary {{ drbd_resource }}
+  when:
+    - drbd_is_new
+    - drbd_initial_sync == 'full'
+    - inventory_hostname == groups['mail_nodes'][0]
+  changed_when: true

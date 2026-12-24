@@ -1,0 +1,13 @@
+---
+- name: Install DRBD
+  ansible.builtin.import_tasks: install.yml
+
+- name: Configure the replicated device
+  ansible.builtin.import_tasks: configure.yml
+
+- name: Prepare the disks
+  ansible.builtin.import_tasks: metadata.yml
+  when: inventory_hostname in groups['mail_nodes']
+
+- name: Bring the device up and synchronise it
+  ansible.builtin.import_tasks: activate.yml
