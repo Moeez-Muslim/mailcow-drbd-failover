@@ -334,6 +334,17 @@ def test_the_stack_is_never_started_twice_at_once(cfg, monkeypatch, tmp_path):
     assert most == 1
 
 
+def test_a_message_cannot_become_part_of_the_command(cfg, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mf, "run", lambda argv, **_: calls.append(argv))
+    command = 'mail -s "${FAILOVER_MESSAGE}" admin@example.org'
+    mf.notify(dataclasses.replace(cfg, notify_command=command), "degraded", "$(reboot)")
+    [argv] = calls
+    assert argv[-3:] == ["/bin/sh", "-c", command]
+    assert "--setenv=FAILOVER_MESSAGE=$(reboot)" in argv
+    assert "--expand-environment=no" in argv
+
+
 class TestNetwork:
     """Definitions from `docker compose config` against `docker network inspect`."""
 

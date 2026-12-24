@@ -243,6 +243,9 @@ def notify(cfg: Config, event: str, message: str) -> None:
         run(
             [
                 "systemd-run", "--quiet", "--collect", "--property=RuntimeMaxSec=60",
+                # Else systemd puts the values into the command before the shell
+                # reads it, and the shell would run what is in a message.
+                "--expand-environment=no",
                 f"--setenv=FAILOVER_EVENT={event}",
                 f"--setenv=FAILOVER_NODE={os.uname().nodename}",
                 f"--setenv=FAILOVER_MESSAGE={message}",
