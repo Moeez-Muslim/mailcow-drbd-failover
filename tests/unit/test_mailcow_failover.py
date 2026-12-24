@@ -232,6 +232,40 @@ class TestGreeting:
             mf.probe_greeting("127.0.0.1", port, "220", "QUIT", timeout=2)
 
 
+class TestDeadLocks:
+    @pytest.fixture
+    def mailbox(self, tmp_path):
+        box = tmp_path / "example.org" / "user" / "Maildir"
+        for folder in (box, box / ".Sent"):
+            for name in ("cur", "new", "tmp"):
+                (folder / name).mkdir(parents=True)
+            (folder / "dovecot-uidlist").touch()
+        return box
+
+    @staticmethod
+    def lock(folder, modified):
+        path = folder / "dovecot-uidlist.lock"
+        path.write_text("812:c4dc42312c22")
+        os.utime(path, (modified, modified))
+        return path
+
+    def test_deletes_locks_from_before_the_start(self, tmp_path, mailbox):
+        locks = [self.lock(folder, modified=90) for folder in (mailbox, mailbox / ".Sent")]
+        mf.drop_dead_locks(tmp_path, started=100)
+        assert not any(lock.exists() for lock in locks)
+        assert (mailbox / "dovecot-uidlist").exists()
+
+    def test_keeps_locks_of_the_new_dovecot(self, tmp_path, mailbox):
+        lock = self.lock(mailbox, modified=101)
+        mf.drop_dead_locks(tmp_path, started=100)
+        assert lock.exists()
+
+    def test_does_not_look_through_the_messages(self, tmp_path, mailbox):
+        message = self.lock(mailbox / "cur", modified=90)
+        mf.drop_dead_locks(tmp_path, started=100)
+        assert message.exists()
+
+
 class TestLoginBackend:
     @pytest.fixture
     def answer(self):

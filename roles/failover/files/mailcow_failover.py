@@ -837,6 +837,8 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
     # drbd-reactor handles no other event, such as lost quorum, until its units
     # have started. So report ready now and do the slow part afterwards.
     sd_notify("READY=1")
+    mail = cfg.volume_root / "vmail-vol-1"
+    threading.Thread(target=drop_dead_locks, args=(mail, time.time()), daemon=True).start()
 
     begun = time.monotonic()
     started = False
@@ -1034,6 +1036,36 @@ def cmd_boot(cfg: Config, _args: argparse.Namespace) -> None:
     if os.path.ismount(cfg.mountpoint):
         raise FailoverError(f"{cfg.mountpoint} is mounted, not touching any containers")
     remove_containers(cfg)
+
+
+# --- locks that a crash leaves behind ---------------------------------------
+
+DOVECOT_LOCK = "dovecot-uidlist.lock"
+
+
+def drop_dead_locks(mail: Path, started: float) -> None:
+    """Delete Dovecot's locks from before this start. Nobody holds them any more.
+
+    Dovecot locks a mailbox with a file while it delivers to it, and a crash
+    leaves that file behind. It names a process and a host. On the same host
+    Dovecot sees that the process is gone, but here the host is a container that
+    no longer exists. So it waits two minutes to be sure, and until then a mailbox
+    with new messages does not open.
+    """
+    # After two minutes Dovecot replaces dead locks itself. Stop before that, or
+    # we might delete the new one.
+    deadline = time.monotonic() + 100
+    for directory, children, files in os.walk(mail):
+        if time.monotonic() > deadline:
+            return
+        # These hold the messages, which can be millions of files, but no locks.
+        children[:] = [name for name in children if name not in ("cur", "new", "tmp")]
+        if DOVECOT_LOCK in files:
+            lock = Path(directory) / DOVECOT_LOCK
+            with contextlib.suppress(OSError):
+                if lock.stat().st_mtime < started:
+                    lock.unlink()
+                    log(f"deleted a lock from before the failover: {lock}")
 
 
 # --- letting clients wait until mailcow is ready ----------------------------
