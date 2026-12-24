@@ -1,0 +1,20 @@
+---
+# Settings that more than one role needs. The other roles depend on this one,
+# which has no tasks of its own.
+
+# Name of the DRBD resource, and the number in /dev/drbd<minor>.
+drbd_resource: mailcow
+drbd_minor: 1000
+
+# Where the replicated disk is mounted on the active node. It holds the mailcow
+# directory and all of mailcow's Docker volumes.
+mailcow_mountpoint: /srv/mailcow
+
+# mailcow's usual location. This becomes a link into the replicated disk.
+mailcow_directory: /opt/mailcow-dockerized
+
+# Optional IPv6 address that moves together with mailcow_vip.
+mailcow_vip6: ""
+
+# Any option from mailcow.conf, for example {SKIP_CLAMD: "y", SKIP_SOGO: "y"}.
+mailcow_conf: {}
