@@ -1,14 +1,4 @@
 ---
-- name: Reload systemd
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-
-# Picks up a new version or config without touching the running mail server.
-# The module would start the service where it is stopped, which is on the standby.
-- name: Reload the failover service # noqa: command-instead-of-module
-  ansible.builtin.command: systemctl try-reload-or-restart mailcow-failover.service
-  changed_when: true
-
 - name: Reload drbd-reactor
   ansible.builtin.systemd_service:
     name: drbd-reactor.service

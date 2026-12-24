@@ -13,7 +13,6 @@
     owner: root
     group: root
     mode: "0755"
-  notify: Reload the failover service
 
 - name: Write its config
   ansible.builtin.template:
@@ -22,7 +21,6 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Reload the failover service
 
 - name: Install the systemd units
   ansible.builtin.template:
@@ -36,10 +34,15 @@
     - mailcow-failover-boot.service
     - mailcow-failover-images.service
     - mailcow-failover-images.timer
-  notify: Reload systemd
 
-- name: Make systemd read them now
-  ansible.builtin.meta: flush_handlers
+# Always, because a run that stopped halfway may have left changes that nobody has
+# loaded yet. It is harmless without any, and mail does not notice. The module would
+# start the service where it is stopped, which is on the standby.
+- name: Let the running service continue with this version and config # noqa: command-instead-of-module
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl try-reload-or-restart mailcow-failover.service
+  changed_when: false
 
 - name: Clean up after a crash on every boot
   ansible.builtin.systemd_service:
