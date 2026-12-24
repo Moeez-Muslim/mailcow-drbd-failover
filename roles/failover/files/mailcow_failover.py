@@ -851,10 +851,21 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
             report_health(cfg, check_stack(cfg, probe=False))
             took = time.monotonic() - begun
             notify(cfg, "active", f"mailcow is up on {os.uname().nodename} after {took:.0f}s")
+            deliver_waiting_mail(cfg)
             run(["systemctl", "start", "--no-block", "mailcow-failover-images.service"])
     except (FailoverError, OSError) as error:
         log(f"starting mailcow: {error}", 3)
     monitor(cfg, started)
+
+
+def deliver_waiting_mail(cfg: Config) -> None:
+    """Deliver what the other node had accepted but not delivered yet.
+
+    mailcow runs a second queue manager for its watchdog, on the same queue. When
+    both start and find messages there, they get in each other's way, and some of
+    the messages then wait for up to five minutes.
+    """
+    compose(cfg, "exec", "--no-TTY", "postfix-mailcow", "postqueue", "-f")
 
 
 def report_health(cfg: Config, health: Health) -> None:
