@@ -361,14 +361,13 @@ def compose_model(cfg: Config) -> dict[str, Any]:
     return model
 
 
-def prepare_volumes(cfg: Config) -> None:
+def prepare_volumes(cfg: Config, model: dict[str, Any]) -> None:
     """Make every mailcow volume a directory on the replicated disk.
 
     The volumes are created before Compose sees them, with the labels Compose
     would set. mailcow's own files and scripts then work unchanged, and a volume
     that a mailcow update adds is replicated from its first start.
     """
-    model = compose_model(cfg)
     for key, spec in model.get("volumes", {}).items():
         name = spec["name"]
         target = cfg.volume_root / key
@@ -808,8 +807,32 @@ def start_stack(cfg: Config) -> None:
         # A repair and a command from the operator may come at the same time, and
         # two runs of Compose undo each other's work.
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare_volumes(cfg)
+        model = compose_model(cfg)
+        prepare_volumes(cfg, model)
+        if any(network_differs(spec) for spec in model.get("networks", {}).values()):
+            # Compose would replace the network under the running containers and
+            # connect them again without their fixed addresses. One of these is the
+            # DNS server's, so nothing would find anything any more.
+            log("the network settings have changed, stopping mailcow first")
+            stop_stack(cfg)
         compose(cfg, "up", "--detach", "--remove-orphans", timeout=cfg.start_timeout)
+
+
+def network_differs(spec: dict[str, Any]) -> bool:
+    """True if a network exists, but not the way `docker compose config` wants it."""
+    if spec.get("external"):
+        return False
+    try:
+        actual = json.loads(run(["docker", "network", "inspect", spec["name"]]))[0]
+    except FailoverError:
+        return False
+    ipv6 = bool(spec.get("enable_ipv6"))
+    configured = (spec.get("ipam") or {}).get("config") or []
+    wanted = {ipaddress.ip_network(item["subnet"]) for item in configured if "subnet" in item}
+    present = {ipaddress.ip_network(item["Subnet"]) for item in actual["IPAM"]["Config"] or []}
+    # Docker leaves out the IPv6 subnet of a network without IPv6.
+    wanted = {subnet for subnet in wanted if ipv6 or subnet.version == 4}
+    return ipv6 != actual["EnableIPv6"] or not wanted <= present
 
 
 def apply_changes(cfg: Config) -> None:

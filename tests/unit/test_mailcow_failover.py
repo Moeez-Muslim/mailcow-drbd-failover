@@ -23,6 +23,9 @@ SETTINGS = {
     "peer_address": "10.0.0.12",
 }
 
+IPV4_SUBNET = "172.22.1.0/24"
+IPV6_SUBNET = "fd4d:6169:6c63:6f77::/64"
+
 
 @pytest.fixture
 def cfg(tmp_path):
@@ -321,7 +324,7 @@ def test_the_stack_is_never_started_twice_at_once(cfg, monkeypatch, tmp_path):
         active -= 1
 
     monkeypatch.setattr(mf, "RUN_DIR", tmp_path / "run")
-    monkeypatch.setattr(mf, "prepare_volumes", lambda _: None)
+    monkeypatch.setattr(mf, "compose_model", lambda _: {})
     monkeypatch.setattr(mf, "compose", compose)
     starts = [threading.Thread(target=mf.start_stack, args=(cfg,)) for _ in range(3)]
     for start in starts:
@@ -329,6 +332,40 @@ def test_the_stack_is_never_started_twice_at_once(cfg, monkeypatch, tmp_path):
     for start in starts:
         start.join()
     assert most == 1
+
+
+class TestNetwork:
+    """Definitions from `docker compose config` against `docker network inspect`."""
+
+    @pytest.fixture
+    def differs(self, monkeypatch):
+        def check(*, wants_ipv6, has_ipv6, has):
+            actual = {"EnableIPv6": has_ipv6, "IPAM": {"Config": [{"Subnet": s} for s in has]}}
+            monkeypatch.setattr(mf, "run", lambda *_, **__: json.dumps([actual]))
+            subnets = [{"subnet": IPV4_SUBNET}, {"subnet": IPV6_SUBNET}]
+            return mf.network_differs(
+                {"name": "mailcow", "enable_ipv6": wants_ipv6, "ipam": {"config": subnets}}
+            )
+
+        return check
+
+    def test_same(self, differs):
+        assert not differs(wants_ipv6=False, has_ipv6=False, has=[IPV4_SUBNET])
+        assert not differs(wants_ipv6=True, has_ipv6=True, has=[IPV4_SUBNET, IPV6_SUBNET])
+
+    def test_ipv6_switched(self, differs):
+        assert differs(wants_ipv6=True, has_ipv6=False, has=[IPV4_SUBNET])
+        assert differs(wants_ipv6=False, has_ipv6=True, has=[IPV4_SUBNET, IPV6_SUBNET])
+
+    def test_other_subnet(self, differs):
+        assert differs(wants_ipv6=False, has_ipv6=False, has=["172.30.1.0/24"])
+
+    def test_not_there_yet(self, monkeypatch):
+        def run(*_, **__):
+            raise mf.FailoverError("Error response from daemon: network mailcow not found")
+
+        monkeypatch.setattr(mf, "run", run)
+        assert not mf.network_differs({"name": "mailcow"})
 
 
 class TestAddresses:
