@@ -54,6 +54,7 @@
     - name: Look at the disk
       ansible.builtin.stat:
         path: "{{ drbd_disk | default('/nonexistent') }}"
+        follow: true # LVM volumes and stable names such as /dev/disk/by-id/... are links
       register: preflight_disk
 
     - name: Check that the disk exists
