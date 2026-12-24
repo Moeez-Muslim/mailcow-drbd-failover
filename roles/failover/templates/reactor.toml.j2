@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Started in this order on one node, stopped in reverse order when it has to go.
+[[promoter]]
+[promoter.resources.{{ drbd_resource }}]
+start = [
+    "{{ mailcow_mount_unit | replace('\\', '\\\\') }}",
+    "mailcow-failover.service",
+]
+# A node that cannot let go of the disk reboots, so the other one can have it.
+secondary-force = false
+on-drbd-demote-failure = "reboot-immediate"
+# A node that loses its own disk keeps working through the other node's.
+on-disk-detach = "ignore"

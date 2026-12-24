@@ -1,0 +1,13 @@
+---
+galaxy_info:
+  role_name: failover
+  author: Moeez Muslim
+  description: Moves mailcow between two nodes with drbd-reactor
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies:
+  - role: cluster

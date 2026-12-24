@@ -1,0 +1,9 @@
+---
+- name: Let the two nodes talk to each other
+  ansible.builtin.import_tasks: peer.yml
+
+- name: Install the failover tool and its services
+  ansible.builtin.import_tasks: services.yml
+
+- name: Hand control to drbd-reactor
+  ansible.builtin.import_tasks: reactor.yml

@@ -1,0 +1,46 @@
+---
+- name: Install the failover tool
+  ansible.builtin.copy:
+    src: mailcow_failover.py
+    dest: /usr/local/sbin/mailcow-failover
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Reload the failover service
+
+- name: Write its config
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/mailcow-failover/config.toml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Reload the failover service
+
+- name: Install the systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - mailcow-failover.service
+    - mailcow-failover-boot.service
+    - mailcow-failover-images.service
+    - mailcow-failover-images.timer
+  notify: Reload systemd
+
+- name: Make systemd read them now
+  ansible.builtin.meta: flush_handlers
+
+- name: Clean up after a crash on every boot
+  ansible.builtin.systemd_service:
+    name: mailcow-failover-boot.service
+    enabled: true
+
+- name: Keep the standby's images current
+  ansible.builtin.systemd_service:
+    name: mailcow-failover-images.timer
+    enabled: true
+    state: started

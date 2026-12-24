@@ -1,0 +1,27 @@
+---
+# How long mailcow may be broken before something happens, in seconds. Repairs
+# happen in place; a failover follows only if they did not help.
+failover_repair_after: 30
+failover_after: 120
+
+# A failover caused by bad health is not repeated more often than this. If mail
+# breaks on both nodes, moving it back and forth only adds downtime.
+failover_max_failovers: 2
+failover_window: 3600
+
+# An address that always answers on the network mail comes in on, such as the
+# gateway. If only the active node cannot reach it, mail moves to the other node.
+# Set this when replication has a network of its own, because then DRBD does not
+# notice that the other network is gone.
+failover_ping_address: ""
+
+# Time a first start may take, which includes creating the database.
+failover_start_timeout: 600
+
+# Port the SSH server listens on, for the connection between the two nodes.
+failover_ssh_port: "{{ ansible_port | default(22) }}"
+
+# Command run through the shell when something happens. It gets the variables
+# FAILOVER_EVENT (active, failover, degraded or recovered), FAILOVER_NODE and
+# FAILOVER_MESSAGE. Do not rely on this mail server to deliver the message.
+failover_notify_command: ""

@@ -1,0 +1,75 @@
+---
+- name: Install drbd-reactor
+  ansible.builtin.apt:
+    name: drbd-reactor
+
+- name: Create its config directory
+  ansible.builtin.file:
+    path: /etc/drbd-reactor.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Tell it what to run
+  ansible.builtin.template:
+    src: reactor.toml.j2
+    dest: /etc/drbd-reactor.d/{{ drbd_resource }}.toml
+    owner: root
+    group: root
+    mode: "0644"
+  register: failover_reactor_config
+  notify: Reload drbd-reactor
+
+# The first node already has the images. The other one gets them from it.
+- name: Let the first node start the first time
+  when:
+    - failover_reactor_config is changed
+    - inventory_hostname == groups['mail_nodes'][0]
+    - mailcow_active_node == 'none'
+  block:
+    - name: Start drbd-reactor there
+      ansible.builtin.systemd_service:
+        name: drbd-reactor.service
+        state: started
+
+    - name: Wait until it has the disk
+      ansible.builtin.command: drbdadm role {{ drbd_resource }}
+      register: failover_first_role
+      changed_when: false
+      until: failover_first_role.stdout == 'Primary'
+      retries: 30
+      delay: 1
+
+- name: Start it now and on every boot
+  ansible.builtin.systemd_service:
+    name: drbd-reactor.service
+    enabled: true
+    state: started
+
+- name: Apply its config
+  ansible.builtin.meta: flush_handlers
+
+- name: See whether it works
+  run_once: true
+  block:
+    - name: Wait until mail is running
+      ansible.builtin.command: mailcow-failover status --json
+      register: failover_status
+      changed_when: false
+      until: >-
+        failover_status.rc == 0 and
+        ['here', 'there'] | map('extract', failover_status.stdout | from_json) | select
+        | map(attribute='stack') | map(attribute='state', default='')
+        | select('equalto', 'healthy') | length == 1
+      retries: "{{ (failover_start_timeout / 10) | int }}"
+      delay: 10
+  always:
+    - name: Look at the cluster
+      ansible.builtin.command: mailcow-failover status
+      register: failover_summary
+      changed_when: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        msg: "{{ failover_summary.stdout_lines }}"

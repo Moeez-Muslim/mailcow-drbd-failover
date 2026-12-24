@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Remove mailcow containers left over from a crash
+Wants=docker.service
+After=docker.service
+Before=drbd-reactor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mailcow-failover boot
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,77 @@
+---
+# Each node can ask the other four things over SSH: how it is doing, which images
+# it has, to load new ones and to delete old ones. The key works for nothing else.
+- name: Create the user the other node logs in as
+  ansible.builtin.user:
+    name: "{{ failover_user }}"
+    system: true
+    home: /var/lib/mailcow-failover
+    shell: /bin/sh
+    password: "*"
+
+- name: Create the config directory
+  ansible.builtin.file:
+    path: /etc/mailcow-failover
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create this node's key
+  ansible.builtin.command:
+    cmd: >-
+      ssh-keygen -q -t ed25519 -N '' -C mailcow-failover@{{ ansible_facts['nodename'] }}
+      -f /etc/mailcow-failover/id_ed25519
+    creates: /etc/mailcow-failover/id_ed25519
+
+- name: Read this node's public keys
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /etc/mailcow-failover/id_ed25519.pub
+    - /etc/ssh/ssh_host_ed25519_key.pub
+  register: failover_public_keys
+
+- name: Create the SSH directory
+  ansible.builtin.file:
+    path: /var/lib/mailcow-failover/.ssh
+    state: directory
+    owner: "{{ failover_user }}"
+    group: "{{ failover_user }}"
+    mode: "0700"
+
+- name: Accept the other node's key for these commands only
+  ansible.builtin.copy:
+    dest: /var/lib/mailcow-failover/.ssh/authorized_keys
+    content: |
+      restrict,command="sudo /usr/local/sbin/mailcow-failover peer \"$SSH_ORIGINAL_COMMAND\"" {{ failover_peer_key }}
+    owner: "{{ failover_user }}"
+    group: "{{ failover_user }}"
+    mode: "0600"
+  vars:
+    failover_peer_key: "{{ hostvars[failover_peer]['failover_public_keys'].results[0].content | b64decode | trim }}"
+
+- name: Know the other node's host key
+  ansible.builtin.copy:
+    dest: /etc/mailcow-failover/known_hosts
+    content: |
+      peer {{ failover_host_key }}
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    failover_host_key: "{{ hostvars[failover_peer]['failover_public_keys'].results[1].content | b64decode | trim }}"
+
+- name: Allow these commands with root rights
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/mailcow-failover
+    content: |
+      {{ failover_user }} ALL=(root) NOPASSWD: \
+          /usr/local/sbin/mailcow-failover peer report, \
+          /usr/local/sbin/mailcow-failover peer images, \
+          /usr/local/sbin/mailcow-failover peer load-images, \
+          /usr/local/sbin/mailcow-failover peer drop-old-images
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s

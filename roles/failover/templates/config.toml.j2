@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+resource = "{{ drbd_resource }}"
+mountpoint = "{{ mailcow_mountpoint }}"
+project_dir = "{{ mailcow_directory }}"
+project_name = "{{ mailcow_conf['COMPOSE_PROJECT_NAME'] | default('mailcowdockerized') }}"
+
+vip_interface = "{{ mailcow_vip_interface }}"
+vip_addresses = {{ [mailcow_vip, mailcow_vip6] | select | list | to_json }}
+
+peer_name = "{{ hostvars[failover_peer]['ansible_facts']['nodename'] }}"
+peer_address = "{{ hostvars[failover_peer]['drbd_address'] }}"
+peer_ssh_port = {{ hostvars[failover_peer]['failover_ssh_port'] | default(failover_ssh_port) }}
+
+repair_after = {{ failover_repair_after }}
+failover_after = {{ failover_after }}
+max_failovers = {{ failover_max_failovers }}
+failover_window = {{ failover_window }}
+start_timeout = {{ failover_start_timeout }}
+ping_address = {{ failover_ping_address | to_json }}
+notify_command = {{ failover_notify_command | to_json }}

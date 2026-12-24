@@ -1,0 +1,3 @@
+---
+failover_user: mailcow-failover
+failover_peer: "{{ groups['mail_nodes'] | difference([inventory_hostname]) | first }}"

@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Copy mailcow images to the standby
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mailcow-failover sync-images
+Nice=10
+IOSchedulingClass=idle

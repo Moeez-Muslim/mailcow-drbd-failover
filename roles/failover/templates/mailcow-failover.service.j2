@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+# Not enabled on purpose: drbd-reactor starts this on the active node only.
+#
+# Wants instead of Requires docker.service: containers come back by themselves
+# after a Docker restart, so that should not count as a failure of this node.
+[Unit]
+Description=mailcow on the active node
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/sbin/mailcow-failover run
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStopPost=/usr/local/sbin/mailcow-failover teardown
+# drbd-reactor only notices that a unit failed if systemd tries to restart it.
+Restart=always
+TimeoutStartSec=120
+TimeoutStopSec=240
