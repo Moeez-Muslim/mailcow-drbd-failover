@@ -1476,6 +1476,7 @@ def local_report(cfg: Config) -> dict[str, Any]:
         "version": __version__,
         "docker": None,
         "drbd_module": None,
+        "quorum": None,
         "stack": read_stack_state(),
         "maintenance": maintenance_reason(cfg),
         "kernel_problem": next_kernel_problem(),
@@ -1485,6 +1486,9 @@ def local_report(cfg: Config) -> dict[str, Any]:
     }
     with contextlib.suppress(OSError):
         report["drbd_module"] = Path("/sys/module/drbd/version").read_text().strip()
+    with contextlib.suppress(FailoverError):
+        settings = json.loads(run(["drbdsetup", "show", cfg.resource, "--json"], timeout=10))
+        report["quorum"] = settings[0]["options"]["quorum"]
     with contextlib.suppress(FailoverError):
         report["docker"] = run(
             ["docker", "version", "--format", "{{.Server.Version}}"], timeout=10
@@ -1606,6 +1610,11 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
     for report in filter(None, (here, there)):
         if report is not active and report.get("addresses"):
             critical(f"{report['node']} is not active but has {', '.join(report['addresses'])}")
+        if report.get("quorum") == "off":
+            critical(
+                f"quorum is switched off on {report['node']}, so both servers could become "
+                "active at once. Run the playbook to switch it on again"
+            )
         if report.get("maintenance"):
             warning(f"maintenance on {report['node']}: {report['maintenance']}")
         if report.get("kernel_problem"):

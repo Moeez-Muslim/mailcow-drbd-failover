@@ -58,6 +58,7 @@ def report(node, **changes):
         "version": "0.1.0",
         "docker": "29.10.2",
         "drbd_module": "9.3.4",
+        "quorum": "majority",
         "stack": {},
         "maintenance": None,
         "kernel_problem": None,
@@ -712,6 +713,10 @@ class TestAssessment:
     def test_no_active_node(self, assess):
         found = assess(drbd(role="Secondary"), here=report("mail-a"), there=report("mail-b"))
         assert [item.text for item in found] == ["no node is active, mail is down"]
+
+    def test_quorum_was_switched_off_in_an_emergency(self, assess):
+        [found] = assess(there=report("mail-b", quorum="off"))
+        assert "quorum is switched off on mail-b" in found.text
 
     @pytest.mark.parametrize(
         ("changes", "text"),
