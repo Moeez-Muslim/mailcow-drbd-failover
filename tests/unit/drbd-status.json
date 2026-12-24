@@ -1,0 +1,127 @@
+[
+{
+  "name": "mailcow",
+  "node-id": 0,
+  "role": "Secondary",
+  "suspended": false,
+  "suspended-user": false,
+  "suspended-no-data": false,
+  "suspended-fencing": false,
+  "suspended-quorum": false,
+  "force-io-failures": false,
+  "write-ordering": "flush",
+  "devices": [
+    {
+      "volume": 0,
+      "minor": 1000,
+      "disk-state": "UpToDate",
+      "client": false,
+      "open": false,
+      "quorum": true,
+      "size": 12580188,
+      "read": 10969088,
+      "written": 0,
+      "al-writes": 0,
+      "bm-writes": 1304,
+      "upper-pending": 0,
+      "lower-pending": 0
+    } ],
+  "connections": [
+    {
+      "peer-node-id": 1,
+      "name": "lima-mcha-b",
+      "connection-state": "Connected", 
+      "congested": false,
+      "peer-role": "Secondary",
+      "tls": false,
+      "ap-in-flight": 0,
+      "rs-in-flight": 0,
+      "paths": [
+        {
+          "this_host": {
+            "address": "192.168.104.11",
+            "port": 7789,
+            "family": "ipv4"
+          },
+          "remote_host": {
+            "address": "192.168.104.12",
+            "port": 7789,
+            "family": "ipv4"
+          },
+          "established": true
+        } ],
+      "peer_devices": [
+        {
+          "volume": 0,
+          "replication-state": "SyncSource",
+          "peer-disk-state": "Inconsistent",
+          "peer-client": false,
+          "resync-suspended": "no",
+          "received": 0,
+          "sent": 10969088,
+          "out-of-sync": 1611100,
+          "pending": 0,
+          "unacked": 0,
+          "has-sync-details": true,
+          "has-online-verify-details": false,
+          "percent-in-sync": 87.19,
+          "rs-total": 25160376,
+          "rs-dt-start-ms": 112955,
+          "rs-paused-ms": 0,
+          "rs-dt0-ms": 18780,
+          "rs-db0-sectors": 3663872,
+          "rs-dt1-ms": 3701,
+          "rs-db1-sectors": 735232,
+          "rs-failed": 0,
+          "rs-same-csum": 0,
+          "want": 0.00,
+          "db0/dt0 [MiB/s]": 95.26,
+          "db1/dt1 [MiB/s]": 97.00,
+          "estimated-seconds-to-finish": 16,
+          "db/dt [MiB/s]": 94.83,
+          "percent-resync-done": 87.19
+        } ]
+    },
+    {
+      "peer-node-id": 2,
+      "name": "lima-mcha-w",
+      "connection-state": "Connected", 
+      "congested": false,
+      "peer-role": "Secondary",
+      "tls": false,
+      "ap-in-flight": 0,
+      "rs-in-flight": 0,
+      "paths": [
+        {
+          "this_host": {
+            "address": "192.168.104.11",
+            "port": 7789,
+            "family": "ipv4"
+          },
+          "remote_host": {
+            "address": "192.168.104.13",
+            "port": 7789,
+            "family": "ipv4"
+          },
+          "established": true
+        } ],
+      "peer_devices": [
+        {
+          "volume": 0,
+          "replication-state": "Established",
+          "peer-disk-state": "Diskless",
+          "peer-client": true,
+          "resync-suspended": "no",
+          "received": 0,
+          "sent": 0,
+          "out-of-sync": 0,
+          "pending": 0,
+          "unacked": 0,
+          "has-sync-details": false,
+          "has-online-verify-details": false,
+          "percent-in-sync": 100.00
+        } ]
+    } ]
+}
+]
+

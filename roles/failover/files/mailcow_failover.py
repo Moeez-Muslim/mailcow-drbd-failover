@@ -1,0 +1,1599 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Runs mailcow on the node that currently holds the replicated disk.
+
+DRBD and drbd-reactor decide which node that is. This program does the rest:
+
+* holds the cluster's IP address and starts, watches and stops the mail stack
+* maps mailcow's Docker volumes onto the replicated disk
+* keeps the standby's container images identical to the active node's
+* reports whether a failover would work right now
+
+It is installed as /usr/local/sbin/mailcow-failover and only needs the Python
+standard library.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import enum
+import hashlib
+import ipaddress
+import json
+import os
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from pathlib import Path
+from typing import Any, NoReturn
+
+__version__ = "0.1.0"
+
+CONFIG_FILE = Path("/etc/mailcow-failover/config.toml")
+SSH_KEY = Path("/etc/mailcow-failover/id_ed25519")
+KNOWN_HOSTS = Path("/etc/mailcow-failover/known_hosts")
+PEER_USER = "mailcow-failover"
+# What one node may ask of the other. The sudo rules list the same commands.
+PEER_VERBS = ("report", "images", "load-images", "drop-old-images")
+
+# Gone after a reboot, which is what we want for both of these.
+RUN_DIR = Path("/run/mailcow-failover")
+MAINTENANCE_FILE = RUN_DIR / "maintenance"
+STACK_FILE = RUN_DIR / "stack.json"
+
+# Node-local, survives reboots.
+DISPLACED_DIR = Path("/var/lib/mailcow-failover/displaced")
+
+# Taken out of the environment, because systemd rejects messages that Docker's or
+# anyone else's processes send in our name.
+NOTIFY_SOCKET = os.environ.pop("NOTIFY_SOCKET", "")
+
+# These have data to write before they stop. They get all the time mailcow allows.
+STATEFUL_SERVICES = frozenset(
+    ("mysql-mailcow", "redis-mailcow", "postfix-mailcow", "dovecot-mailcow", "rspamd-mailcow")
+)
+
+# mailcow scripts that stop containers on purpose.
+MAILCOW_SCRIPTS = ("update.sh", "backup_and_restore.sh", "create_cold_standby.sh")
+
+
+class FailoverError(Exception):
+    """Something the operator should read, shown without a traceback."""
+
+
+# --- configuration ----------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    resource: str
+    mountpoint: Path
+    project_dir: Path
+    project_name: str
+    vip_interface: str
+    vip_addresses: tuple[str, ...]
+    peer_name: str
+    peer_address: str
+    critical_services: tuple[str, ...] = (
+        "postfix-mailcow",
+        "dovecot-mailcow",
+        "mysql-mailcow",
+        "redis-mailcow",
+        "nginx-mailcow",
+        "php-fpm-mailcow",
+    )
+    peer_ssh_port: int = 22
+    # All times are in seconds.
+    check_interval: int = 10
+    probe_interval: int = 60
+    repair_after: int = 30
+    failover_after: int = 120
+    start_timeout: int = 600
+    stop_timeout: int = 90
+    # Should always answer from both nodes, such as the gateway. Empty to disable.
+    ping_address: str = ""
+    max_failovers: int = 2
+    failover_window: int = 3600
+    notify_command: str = ""
+
+    @classmethod
+    def load(cls, path: Path = CONFIG_FILE) -> Config:
+        try:
+            raw = tomllib.loads(path.read_text())
+        except FileNotFoundError:
+            raise FailoverError(f"{path} does not exist") from None
+        except tomllib.TOMLDecodeError as error:
+            raise FailoverError(f"{path}: {error}") from None
+        return cls.from_dict(raw)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Config:
+        fields = {field.name: field for field in dataclasses.fields(cls)}
+        unknown = sorted(set(raw) - set(fields))
+        if unknown:
+            raise FailoverError(f"unknown settings: {', '.join(unknown)}")
+        missing = [
+            name
+            for name, field in fields.items()
+            if field.default is dataclasses.MISSING and name not in raw
+        ]
+        if missing:
+            raise FailoverError(f"missing settings: {', '.join(missing)}")
+        values = dict(raw)
+        for name in ("mountpoint", "project_dir"):
+            values[name] = Path(values[name])
+        for name in ("vip_addresses", "critical_services"):
+            if name in values:
+                values[name] = tuple(values[name])
+        for address in values["vip_addresses"]:
+            ipaddress.ip_interface(address)
+        return cls(**values)
+
+    @property
+    def volume_root(self) -> Path:
+        return self.mountpoint / "volumes"
+
+    @property
+    def failover_log(self) -> Path:
+        # On the replicated disk, so both nodes count the same failovers.
+        return self.mountpoint / ".mailcow-failover" / "failovers.json"
+
+
+# --- running commands -------------------------------------------------------
+
+
+def log(message: str, level: int = 6) -> None:
+    """Print for the journal. Levels follow syslog: 3 error, 4 warning, 6 info."""
+    prefix = f"<{level}>" if os.environ.get("JOURNAL_STREAM") else ""
+    print(f"{prefix}{message}", flush=True)
+
+
+def run(
+    argv: Sequence[str],
+    *,
+    timeout: float = 30,
+    cwd: Path | None = None,
+    stdin: Any = subprocess.DEVNULL,
+) -> str:
+    """Run a command and return its output, or raise a readable error."""
+    env = None
+    if cwd is not None:
+        # Compose records the directory it runs in and recreates every container
+        # when it changes. PWD keeps the path as typed, symlinks included, so
+        # this tool and an admin in the same directory look the same to it.
+        env = {**os.environ, "PWD": str(cwd)}
+    name = shlex.join(argv[:3])
+    try:
+        done = subprocess.run(
+            argv,
+            timeout=timeout,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise FailoverError(f"'{name}' did not finish within {timeout:.0f}s") from None
+    except OSError as error:
+        raise FailoverError(f"'{name}' could not run: {error}") from None
+    if done.returncode != 0:
+        reason = (done.stderr or done.stdout).strip().splitlines()
+        detail = reason[-1] if reason else f"exit code {done.returncode}"
+        raise FailoverError(f"'{name}' failed: {detail}")
+    return done.stdout
+
+
+def compose(cfg: Config, *args: str, timeout: float = 60) -> str:
+    return run(["docker", "compose", *args], timeout=timeout, cwd=cfg.project_dir)
+
+
+def sd_notify(message: str) -> None:
+    """Tell systemd about readiness and status."""
+    if not NOTIFY_SOCKET:
+        return
+    address = NOTIFY_SOCKET.replace("@", "\0", 1) if NOTIFY_SOCKET[0] == "@" else NOTIFY_SOCKET
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(message.encode(), address)
+
+
+RELOAD = threading.Event()
+
+
+def pause(seconds: float) -> None:
+    """Sleep. After `systemctl reload`, continue as the installed version of this
+    program with the current config. The mail stack does not notice."""
+    if RELOAD.wait(seconds):
+        os.environ["NOTIFY_SOCKET"] = NOTIFY_SOCKET
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def handle_signals() -> None:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, lambda *_: RELOAD.set())
+
+
+def notify(cfg: Config, event: str, message: str) -> None:
+    """Hand an event to the operator's notification command, if there is one."""
+    log(message, 6 if event in ("active", "recovered") else 4)
+    if not cfg.notify_command:
+        return
+    # In a unit of its own a slow command cannot delay a failover, and it is not
+    # killed when the failover stops this service.
+    try:
+        run(
+            [
+                "systemd-run", "--quiet", "--collect", "--property=RuntimeMaxSec=60",
+                f"--setenv=FAILOVER_EVENT={event}",
+                f"--setenv=FAILOVER_NODE={os.uname().nodename}",
+                f"--setenv=FAILOVER_MESSAGE={message}",
+                "/bin/sh", "-c", cfg.notify_command,
+            ]
+        )  # fmt: skip
+    except FailoverError as error:
+        log(f"notify command did not start: {error}", 4)
+
+
+# --- DRBD -------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Peer:
+    name: str
+    connected: bool
+    role: str
+    disk: str
+    diskless: bool
+    synced: float
+
+
+@dataclasses.dataclass(frozen=True)
+class Drbd:
+    role: str
+    disk: str
+    quorum: bool
+    peers: tuple[Peer, ...]
+
+    @classmethod
+    def parse(cls, text: str) -> Drbd:
+        """Read the output of `drbdsetup status <resource> --json`."""
+        resource = json.loads(text)[0]
+        device = resource["devices"][0]
+        peers = []
+        for connection in resource["connections"]:
+            remote = (connection.get("peer_devices") or [{}])[0]
+            peers.append(
+                Peer(
+                    name=connection["name"],
+                    connected=connection["connection-state"] == "Connected",
+                    role=connection.get("peer-role", "Unknown"),
+                    disk=remote.get("peer-disk-state", "DUnknown"),
+                    diskless=bool(remote.get("peer-client", False)),
+                    synced=float(remote.get("percent-in-sync", 0)),
+                )
+            )
+        return cls(
+            role=resource["role"],
+            disk=device["disk-state"],
+            quorum=bool(device["quorum"]),
+            peers=tuple(peers),
+        )
+
+    @classmethod
+    def read(cls, cfg: Config) -> Drbd:
+        return cls.parse(run(["drbdsetup", "status", cfg.resource, "--json"], timeout=10))
+
+    @property
+    def active(self) -> bool:
+        return self.role == "Primary"
+
+    def peer(self, name: str) -> Peer | None:
+        return next((peer for peer in self.peers if peer.name == name), None)
+
+
+# --- Docker volumes ---------------------------------------------------------
+
+
+class VolumeStep(enum.Enum):
+    KEEP = "already on the replicated disk"
+    CREATE = "create on the replicated disk"
+    ADOPT = "copy onto the replicated disk"
+    DISPLACE = "set aside, the replicated disk already has this data"
+    FOREIGN = "managed by the operator"
+
+
+def plan_volume(
+    spec: dict[str, Any], existing: dict[str, Any] | None, target: Path, target_has_data: bool
+) -> VolumeStep:
+    """Decide what one mailcow volume needs before the stack can start.
+
+    spec comes from `docker compose config`, existing from `docker volume
+    inspect` and is None when the volume does not exist on this node.
+    """
+    if spec.get("external") or (spec.get("driver_opts") or {}):
+        return VolumeStep.FOREIGN
+    if existing is None:
+        return VolumeStep.CREATE
+    device = (existing.get("Options") or {}).get("device")
+    if device == str(target):
+        return VolumeStep.KEEP
+    if device:
+        return VolumeStep.FOREIGN
+    return VolumeStep.DISPLACE if target_has_data else VolumeStep.ADOPT
+
+
+def has_data(path: Path) -> bool:
+    return path.is_dir() and any(path.iterdir())
+
+
+def inspect_volume(name: str) -> dict[str, Any] | None:
+    try:
+        volume: dict[str, Any] = json.loads(run(["docker", "volume", "inspect", name]))[0]
+    except FailoverError as error:
+        if "no such volume" in str(error).lower():
+            return None
+        raise
+    return volume
+
+
+def prepare_volumes(cfg: Config) -> None:
+    """Make every mailcow volume a directory on the replicated disk.
+
+    The volumes are created before Compose sees them, with the labels Compose
+    would set. mailcow's own files and scripts then work unchanged, and a volume
+    that a mailcow update adds is replicated from its first start.
+    """
+    model = json.loads(compose(cfg, "config", "--format", "json"))
+    for key, spec in model.get("volumes", {}).items():
+        name = spec["name"]
+        target = cfg.volume_root / key
+        existing = inspect_volume(name)
+        step = plan_volume(spec, existing, target, has_data(target))
+        if step is VolumeStep.FOREIGN:
+            continue
+        if step is VolumeStep.KEEP:
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        log(f"volume {name}: {step.value}")
+        if existing is not None:
+            data = Path(existing["Mountpoint"])
+            if step is VolumeStep.ADOPT:
+                copy_into_place(data, target)
+            displace_volume(name, data)
+        target.mkdir(parents=True, exist_ok=True)
+        run(
+            [
+                "docker", "volume", "create", "--driver", "local",
+                "--opt", "type=none", "--opt", "o=bind", "--opt", f"device={target}",
+                "--label", f"com.docker.compose.project={cfg.project_name}",
+                "--label", f"com.docker.compose.volume={key}",
+                name,
+            ]
+        )  # fmt: skip
+
+
+def copy_into_place(source: Path, target: Path) -> None:
+    """Copy a volume so that a half-finished copy is never mistaken for data."""
+    partial = target.with_name(target.name + ".partial")
+    if partial.exists():
+        shutil.rmtree(partial)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    run(["cp", "--archive", "--reflink=auto", str(source), str(partial)], timeout=6 * 3600)
+    run(["sync", "--file-system", str(partial)], timeout=600)
+    if target.exists():
+        target.rmdir()
+    partial.rename(target)
+
+
+def displace_volume(name: str, data: Path) -> None:
+    """Remove a node-local volume but keep its files. Mail is never deleted here."""
+    if has_data(data):
+        DISPLACED_DIR.mkdir(parents=True, exist_ok=True)
+        keep = DISPLACED_DIR / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.move(data, keep)
+        log(f"kept the node-local copy of {name} in {keep}", 4)
+    run(["docker", "volume", "rm", name])
+
+
+def unreplicated_volumes(cfg: Config) -> list[str]:
+    """Volumes of the running stack that would be left behind in a failover."""
+    label = f"label=com.docker.compose.project={cfg.project_name}"
+    names = run(["docker", "volume", "ls", "--quiet", "--filter", label]).split()
+    if not names:
+        return []
+    root = str(cfg.mountpoint) + "/"
+    return [
+        volume["Name"]
+        for volume in json.loads(run(["docker", "volume", "inspect", *names]))
+        if not (volume.get("Options") or {}).get("device", "").startswith(root)
+    ]
+
+
+# --- health of the mail stack -----------------------------------------------
+
+
+@dataclasses.dataclass
+class Health:
+    critical: list[str] = dataclasses.field(default_factory=list)
+    warnings: list[str] = dataclasses.field(default_factory=list)
+
+
+def list_containers(cfg: Config) -> dict[str, dict[str, str]]:
+    """Map each mailcow service to its container."""
+    label = f"label=com.docker.compose.project={cfg.project_name}"
+    template = (
+        '{"id":{{json .ID}},"state":{{json .State}},"status":{{json .Status}},'
+        '"service":{{json (.Label "com.docker.compose.service")}}}'
+    )
+    lines = run(
+        ["docker", "ps", "--all", "--no-trunc", "--filter", label, "--format", template], timeout=20
+    )
+    return {item["service"]: item for item in map(json.loads, lines.splitlines())}
+
+
+def judge_containers(containers: dict[str, dict[str, str]], critical: Iterable[str]) -> Health:
+    health = Health()
+    critical = set(critical)
+    for service in sorted(critical - set(containers)):
+        health.critical.append(f"{service} has no container")
+    for service, container in sorted(containers.items()):
+        status = container["status"].lower()
+        if container["state"] != "running":
+            problem = f"{service} is {container['state']}"
+        elif "(unhealthy)" in status:
+            problem = f"{service} is unhealthy"
+        else:
+            continue
+        (health.critical if service in critical else health.warnings).append(problem)
+    return health
+
+
+def container_address(container_id: str) -> str:
+    template = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
+    addresses = run(["docker", "inspect", "--format", template, container_id]).split()
+    if not addresses:
+        raise FailoverError("container has no address")
+    return addresses[0]
+
+
+def probe_greeting(
+    address: str, port: int, expected: str, goodbye: str, timeout: float = 15
+) -> None:
+    """Connect like a mail client would and wait for the server's greeting."""
+    try:
+        with socket.create_connection((address, port), timeout=timeout) as sock:
+            greeting = sock.recv(512).decode("ascii", "replace")
+            with contextlib.suppress(OSError):
+                sock.sendall(f"{goodbye}\r\n".encode())
+    except OSError as error:
+        raise FailoverError(f"no answer on port {port}: {error}") from None
+    if not greeting.startswith(expected):
+        raise FailoverError(f"unexpected greeting on port {port}: {greeting.strip()[:60]!r}")
+
+
+def probe_disk(cfg: Config) -> None:
+    """Write through to the replicated disk. Catches one that went read-only."""
+    script = 'set -e; echo ok > "$1.new"; sync "$1.new"; mv "$1.new" "$1"'
+    target = cfg.failover_log.parent / "write-test"
+    run(["sh", "-c", script, "sh", str(target)], timeout=20)
+
+
+def outside_reachable(cfg: Config) -> bool:
+    """False if this node cannot reach the address that should always answer.
+
+    With a separate network for replication, a node can lose the network its mail
+    comes in on while DRBD sees nothing wrong.
+    """
+    if not cfg.ping_address:
+        return True
+    try:
+        run(
+            [
+                "ping",
+                "-q",
+                "-c",
+                "3",
+                "-i",
+                "0.5",
+                "-W",
+                "2",
+                "-I",
+                cfg.vip_interface,
+                cfg.ping_address,
+            ]
+        )
+    except FailoverError:
+        return False
+    return True
+
+
+def check_stack(cfg: Config, *, probe: bool) -> Health:
+    """Look at the stack. With probe, also talk to it, which leaves log lines."""
+    try:
+        containers = list_containers(cfg)
+    except FailoverError as error:
+        return Health(critical=[f"Docker does not respond: {error}"])
+    health = judge_containers(containers, cfg.critical_services)
+    if not probe or health.critical:
+        return health
+    if not outside_reachable(cfg):
+        health.critical.append(f"{cfg.ping_address} does not answer on {cfg.vip_interface}")
+    try:
+        probe_disk(cfg)
+    except FailoverError as error:
+        health.critical.append(f"replicated disk: {error}")
+    for service, port, expected, goodbye in (
+        ("postfix-mailcow", 25, "220", "QUIT"),
+        ("dovecot-mailcow", 143, "* OK", "a LOGOUT"),
+    ):
+        try:
+            address = container_address(containers[service]["id"])
+            probe_greeting(address, port, expected, goodbye)
+        except KeyError:
+            continue
+        except FailoverError as error:
+            health.critical.append(f"{service}: {error}")
+    return health
+
+
+# --- deciding what to do about bad health -----------------------------------
+
+
+class Action(enum.Enum):
+    NOTHING = "nothing"
+    REPAIR = "repair"
+    FAIL_OVER = "fail over"
+
+
+class Escalation:
+    """Turns a run of failed checks into one action at a time.
+
+    A failover costs a minute of downtime, so it is the last step: first Docker
+    and mailcow's watchdog get a chance, then the stack is repaired in place, and
+    only then does the other node take over.
+    """
+
+    def __init__(self, repair_after: float, failover_after: float) -> None:
+        self.repair_after = repair_after
+        self.failover_after = failover_after
+        self.reset()
+
+    def reset(self) -> None:
+        self.failing_since: float | None = None
+        self.next_step = 0.0
+
+    def next_action(self, now: float, healthy: bool, can_fail_over: Callable[[], bool]) -> Action:
+        if healthy:
+            self.reset()
+            return Action.NOTHING
+        if self.failing_since is None:
+            self.failing_since = now
+            self.next_step = now + self.repair_after
+        if now < self.next_step:
+            return Action.NOTHING
+        deadline = self.failing_since + self.failover_after
+        if now >= deadline and can_fail_over():
+            return Action.FAIL_OVER
+        self.next_step = deadline if now < deadline else now + self.failover_after
+        return Action.REPAIR
+
+
+def recent_failovers(text: str, now: float, window: float) -> list[dict[str, Any]]:
+    """Failovers caused by bad health that are still inside the window."""
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        return []
+    return [entry for entry in entries if now - entry.get("time", 0) < window]
+
+
+def read_failovers(cfg: Config) -> list[dict[str, Any]]:
+    try:
+        text = cfg.failover_log.read_text()
+    except OSError:
+        return []
+    return recent_failovers(text, time.time(), cfg.failover_window)
+
+
+def record_failover(cfg: Config, reason: str) -> None:
+    entries = read_failovers(cfg)
+    entries.append({"time": time.time(), "from": os.uname().nodename, "reason": reason})
+    try:
+        cfg.failover_log.parent.mkdir(parents=True, exist_ok=True)
+        cfg.failover_log.write_text(json.dumps(entries, indent=2) + "\n")
+    except OSError as error:
+        # The disk may be what is broken. That is no reason to stay.
+        log(f"cannot write {cfg.failover_log}: {error}", 4)
+
+
+def failover_would_help(cfg: Config) -> bool:
+    """True if the other node is likely to do better than this one."""
+    failovers = read_failovers(cfg)
+    if len(failovers) >= cfg.max_failovers:
+        log(
+            f"already failed over {len(failovers)} times in the last "
+            f"{cfg.failover_window // 60} minutes, so the fault is probably not "
+            "in this node. Staying here.",
+            3,
+        )
+        return False
+    try:
+        peer = Drbd.read(cfg).peer(cfg.peer_name)
+    except FailoverError as error:
+        log(f"cannot read DRBD state: {error}", 3)
+        return False
+    if peer is None or not peer.connected or peer.disk != "UpToDate":
+        log(f"{cfg.peer_name} has no current copy of the data, staying here", 3)
+        return False
+    try:
+        report = ask_peer(cfg, "report")
+    except FailoverError as error:
+        # Mail is already down here and the disk over there is good.
+        log(f"cannot ask {cfg.peer_name} how it is doing, trying it anyway: {error}", 4)
+        return True
+    obstacles = [
+        "Docker is not running" if not report.get("docker") else None,
+        f"it cannot reach {cfg.ping_address}" if report.get("outside") is False else None,
+        report.get("takeover_problem"),
+    ]
+    for obstacle in filter(None, obstacles):
+        log(f"{cfg.peer_name} would not do better, staying here: {obstacle}", 3)
+        return False
+    return True
+
+
+def evict(cfg: Config, *, wait: bool) -> None:
+    """Give the resource to the other node.
+
+    This blocks the node from being chosen again until the other one has taken
+    over. Simply failing would start a race that the broken node can win.
+
+    It runs in a unit of its own. That way it survives the service it stops, and
+    an SSH session that ends because it came in over the address that moves.
+    """
+    options = ["--wait"] if wait else []
+    run(
+        [
+            "systemd-run", "--quiet", "--collect", "--unit=mailcow-failover-evict", *options,
+            "drbd-reactorctl", "evict", "--delay", "60", cfg.resource,
+        ],
+        timeout=300,
+    )  # fmt: skip
+
+
+def hand_over(cfg: Config, reason: str) -> None:
+    record_failover(cfg, reason)
+    notify(cfg, "failover", f"moving mailcow to {cfg.peer_name}: {reason}")
+    evict(cfg, wait=False)
+
+
+# --- maintenance ------------------------------------------------------------
+
+
+def mailcow_script_running(cfg: Config, proc: Path = Path("/proc")) -> str | None:
+    """Name of a mailcow script that is at work in the project directory."""
+    project = os.path.realpath(cfg.project_dir)
+    for entry in processes(proc):
+        try:
+            words = (entry / "cmdline").read_bytes().split(b"\0")
+            script = next(
+                (
+                    name
+                    for word in words[:3]
+                    if (name := Path(word.decode(errors="replace")).name) in MAILCOW_SCRIPTS
+                ),
+                None,
+            )
+            if script and os.path.realpath(entry / "cwd").startswith(project):
+                return script
+        except OSError:
+            continue
+    return None
+
+
+def maintenance_reason(cfg: Config) -> str | None:
+    try:
+        return MAINTENANCE_FILE.read_text().strip() or "requested by the operator"
+    except OSError:
+        script = mailcow_script_running(cfg)
+        return f"{script} is running" if script else None
+
+
+@contextlib.contextmanager
+def maintenance(reason: str) -> Iterator[None]:
+    """Pause health-based repairs and failovers. Node failures still fail over."""
+    already_on = MAINTENANCE_FILE.exists()
+    RUN_DIR.mkdir(exist_ok=True)
+    if not already_on:
+        MAINTENANCE_FILE.write_text(reason + "\n")
+    try:
+        yield
+    finally:
+        if not already_on:
+            MAINTENANCE_FILE.unlink(missing_ok=True)
+
+
+# --- the service that runs mailcow ------------------------------------------
+
+
+def write_stack_state(
+    state: str, health: Health | None = None, unreplicated: Iterable[str] = ()
+) -> None:
+    """Leave the monitor's view where `status` can find it."""
+    RUN_DIR.mkdir(exist_ok=True)
+    previous = read_stack_state()
+    since = previous.get("since") if previous.get("state") == state else None
+    problems = health.critical if health else []
+    data = {
+        "state": state,
+        "since": since or time.time(),
+        "critical": problems,
+        "warnings": health.warnings if health else [],
+        "unreplicated": list(unreplicated),
+    }
+    partial = STACK_FILE.with_suffix(".new")
+    partial.write_text(json.dumps(data))
+    partial.replace(STACK_FILE)
+    sd_notify(f"STATUS={': '.join(filter(None, (state, '; '.join(problems))))}")
+
+
+def read_stack_state() -> dict[str, Any]:
+    try:
+        state: dict[str, Any] = json.loads(STACK_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return state
+
+
+def preflight(cfg: Config) -> None:
+    """Refuse to start on a node that cannot run the stack.
+
+    Failing here makes drbd-reactor release the disk, so the other node can try.
+    """
+    if not os.path.ismount(cfg.mountpoint):
+        raise FailoverError(f"{cfg.mountpoint} is not mounted")
+    if not (cfg.project_dir / "mailcow.conf").exists():
+        raise FailoverError(f"no mailcow installation in {cfg.project_dir}")
+    run(["docker", "version", "--format", "{{.Server.Version}}"], timeout=60)
+    cfg.failover_log.parent.mkdir(parents=True, exist_ok=True)
+
+
+def start_stack(cfg: Config) -> None:
+    prepare_volumes(cfg)
+    compose(cfg, "up", "--detach", "--remove-orphans", timeout=cfg.start_timeout)
+
+
+def wait_until_healthy(cfg: Config, deadline: float) -> bool:
+    while True:
+        health = check_stack(cfg, probe=True)
+        if not health.critical:
+            return True
+        write_stack_state("starting", health)
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
+def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
+    """Hold the address, start mailcow and watch both until systemd stops us.
+
+    One service does all of it on purpose. systemd does not wait for a service
+    that is cleaning up after its own failure, so with two of them the disk could
+    be unmounted under the containers of one while the other restarts.
+    """
+    handle_signals()
+    # Stopping removes the state, so if there is one, this is a reload.
+    running = bool(read_stack_state())
+    if not running:
+        preflight(cfg)
+    for cidr in cfg.vip_addresses:
+        add_address(cfg.vip_interface, cidr)
+    threading.Thread(target=keep_addresses, args=(cfg,), daemon=True).start()
+    if running:
+        log("continuing after a reload")
+        monitor(cfg, was_healthy=True)
+    write_stack_state("starting")
+    # drbd-reactor handles no other event, such as lost quorum, until its units
+    # have started. So report ready now and do the slow part afterwards.
+    sd_notify("READY=1")
+
+    begun = time.monotonic()
+    started = False
+    try:
+        start_stack(cfg)
+        started = wait_until_healthy(cfg, begun + cfg.start_timeout)
+        if started:
+            report_health(cfg, check_stack(cfg, probe=False))
+            took = time.monotonic() - begun
+            notify(cfg, "active", f"mailcow is up on {os.uname().nodename} after {took:.0f}s")
+            run(["systemctl", "start", "--no-block", "mailcow-failover-images.service"])
+    except (FailoverError, OSError) as error:
+        log(f"starting mailcow: {error}", 3)
+    monitor(cfg, started)
+
+
+def report_health(cfg: Config, health: Health) -> None:
+    if health.critical:
+        write_stack_state("unhealthy", health)
+    else:
+        write_stack_state("healthy", health, unreplicated_volumes(cfg))
+
+
+def monitor(cfg: Config, was_healthy: bool) -> NoReturn:
+    escalation = Escalation(cfg.repair_after, cfg.failover_after)
+    last_probe = 0.0
+    while True:
+        pause(cfg.check_interval)
+        try:
+            reason = maintenance_reason(cfg)
+            if reason:
+                escalation.reset()
+                write_stack_state(f"maintenance ({reason})")
+                was_healthy = True
+                continue
+            now = time.monotonic()
+            # Talk to the services once a minute, and every time while in doubt.
+            probe = not was_healthy or now - last_probe >= cfg.probe_interval
+            health = check_stack(cfg, probe=probe)
+            if probe:
+                last_probe = now
+            healthy = not health.critical
+            report_health(cfg, health)
+            if healthy != was_healthy:
+                if healthy:
+                    notify(cfg, "recovered", "mailcow is healthy again")
+                else:
+                    notify(cfg, "degraded", f"mailcow is unhealthy: {'; '.join(health.critical)}")
+                was_healthy = healthy
+            action = escalation.next_action(now, healthy, lambda: failover_would_help(cfg))
+            if action is Action.REPAIR:
+                log("repairing the stack in place", 4)
+                start_stack(cfg)
+            elif action is Action.FAIL_OVER:
+                hand_over(cfg, "; ".join(health.critical))
+                escalation.reset()
+        except Exception as error:
+            # Whatever goes wrong in here, ending would stop a mail server that
+            # may be working fine.
+            log(f"while checking on mailcow: {error or repr(error)}", 3)
+
+
+def cmd_teardown(cfg: Config, _args: argparse.Namespace) -> None:
+    """Stop mailcow and make sure nothing keeps the replicated disk busy.
+
+    systemd runs this after the service has ended for any reason. If the disk
+    stays busy, DRBD cannot demote and the node reboots, so try hard.
+    """
+    STACK_FILE.unlink(missing_ok=True)
+    try:
+        for description, attempt in (
+            ("stopping mailcow", stop_stack),
+            ("removing the containers by force", remove_containers),
+            ("killing the containers without Docker's help", kill_containers),
+        ):
+            log(description)
+            try:
+                attempt(cfg)
+            except FailoverError as error:
+                log(f"{description} failed: {error}", 4)
+            if not container_cgroups_using(cfg):
+                break
+        end_processes_using(cfg)
+    finally:
+        remove_addresses(cfg)
+
+
+def stop_stack(cfg: Config) -> None:
+    """Stop everything, but do not wait for containers that have nothing to save.
+
+    A few of them ignore the request to stop until Docker kills them, which takes
+    up to 30 seconds and would make up most of a switchover.
+    """
+    stateless = [
+        container["id"]
+        for service, container in list_containers(cfg).items()
+        if service not in STATEFUL_SERVICES
+    ]
+    if stateless:
+        run(["docker", "stop", "-t", "3", *stateless], timeout=30)
+    compose(cfg, "down", timeout=cfg.stop_timeout)
+
+
+def remove_containers(cfg: Config) -> None:
+    label = f"label=com.docker.compose.project={cfg.project_name}"
+    ids = run(["docker", "ps", "--all", "--quiet", "--filter", label], timeout=15).split()
+    if ids:
+        run(["docker", "rm", "--force", *ids], timeout=30)
+
+
+def processes(proc: Path = Path("/proc")) -> Iterator[Path]:
+    return (entry for entry in proc.iterdir() if entry.name.isdigit())
+
+
+def container_cgroups_using(cfg: Config) -> set[Path]:
+    """Container cgroups that still have the replicated disk mounted.
+
+    Containers can outlive the Docker daemon, so this asks the kernel instead.
+    """
+    if not os.path.ismount(cfg.mountpoint):
+        return set()
+    device = cfg.mountpoint.stat().st_dev
+    needle = f" {os.major(device)}:{os.minor(device)} "
+    found = set()
+    for process in processes():
+        with contextlib.suppress(OSError):
+            cgroup = (process / "cgroup").read_text().strip().rpartition("::")[2]
+            if "docker-" in cgroup and needle in (process / "mountinfo").read_text():
+                found.add(Path("/sys/fs/cgroup") / cgroup.lstrip("/"))
+    return found
+
+
+def kill_containers(cfg: Config) -> None:
+    for cgroup in container_cgroups_using(cfg):
+        with contextlib.suppress(OSError):
+            (cgroup / "cgroup.kill").write_text("1")
+    time.sleep(2)
+
+
+def processes_using(cfg: Config) -> dict[int, str]:
+    """Processes outside of containers that keep the replicated disk busy.
+
+    A shell whose current directory is on the disk is enough for that.
+    """
+    if not os.path.ismount(cfg.mountpoint):
+        return {}
+    device = cfg.mountpoint.stat().st_dev
+
+    def uses_disk(process: Path) -> bool:
+        for link in (
+            process / "cwd",
+            process / "root",
+            process / "exe",
+            *(process / "fd").iterdir(),
+        ):
+            with contextlib.suppress(OSError):
+                if link.stat().st_dev == device:
+                    return True
+        return False
+
+    found = {}
+    for process in processes():
+        # Processes come and go while we look.
+        with contextlib.suppress(OSError):
+            if "docker-" not in (process / "cgroup").read_text() and uses_disk(process):
+                found[int(process.name)] = (process / "comm").read_text().strip()
+    found.pop(os.getpid(), None)
+    return found
+
+
+def end_processes_using(cfg: Config) -> None:
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        left = processes_using(cfg)
+        if not left:
+            return
+        log(f"ending what still uses {cfg.mountpoint}: {describe_processes(left)}", 4)
+        for pid in left:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, number)
+        time.sleep(1)
+
+
+def describe_processes(found: dict[int, str]) -> str:
+    return ", ".join(f"{name} (pid {pid})" for pid, name in found.items())
+
+
+def cmd_boot(cfg: Config, _args: argparse.Namespace) -> None:
+    """Remove containers left over from a crash, before the cluster starts.
+
+    mailcow's containers restart with Docker. On a node that crashed while
+    active, that would bring back half a mail server without its data.
+    """
+    if os.path.ismount(cfg.mountpoint):
+        raise FailoverError(f"{cfg.mountpoint} is mounted, not touching any containers")
+    remove_containers(cfg)
+
+
+# --- the cluster's IP address -----------------------------------------------
+
+
+def gratuitous_arp(mac: bytes, address: ipaddress.IPv4Address) -> bytes:
+    """An ARP announcement telling the network that address now lives at mac."""
+    broadcast = b"\xff" * 6
+    ethernet = broadcast + mac + struct.pack("!H", 0x0806)
+    header = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
+    return ethernet + header + mac + address.packed + broadcast + address.packed
+
+
+def neighbour_advertisement(mac: bytes, address: ipaddress.IPv6Address) -> bytes:
+    """The IPv6 counterpart. The kernel fills in the checksum."""
+    override = 0x20000000
+    return (
+        struct.pack("!BBHI", 136, 0, 0, override) + address.packed + struct.pack("!BB", 2, 1) + mac
+    )
+
+
+def announce(interface: str, cidr: str) -> None:
+    address = ipaddress.ip_interface(cidr).ip
+    mac = bytes.fromhex(
+        Path(f"/sys/class/net/{interface}/address").read_text().strip().replace(":", "")
+    )
+    if isinstance(address, ipaddress.IPv4Address):
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
+            sock.bind((interface, 0))
+            sock.send(gratuitous_arp(mac, address))
+        return
+    with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sock:
+        index = socket.if_nametoindex(interface)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, index)
+        # Receivers drop neighbour discovery packets with any other hop limit.
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+        sock.sendto(neighbour_advertisement(mac, address), ("ff02::1", 0, 0, index))
+
+
+def present_addresses(interface: str) -> set[str]:
+    data = json.loads(run(["ip", "-json", "address", "show", "dev", interface], timeout=10))
+    return {item["local"] for link in data for item in link.get("addr_info", [])}
+
+
+def add_address(interface: str, cidr: str) -> None:
+    # Only the containers send from this address, and mailcow's netfilter takes
+    # care of that. The host itself must keep using its own.
+    extra = ["nodad", "preferred_lft", "0"] if ":" in cidr else []
+    run(["ip", "address", "replace", cidr, "dev", interface, *extra], timeout=10)
+    for _ in range(3):
+        announce(interface, cidr)
+
+
+def keep_addresses(cfg: Config) -> None:
+    """Put the addresses back if something takes them away, and announce them."""
+    last_announce = time.monotonic()
+    while True:
+        time.sleep(2)
+        try:
+            present = present_addresses(cfg.vip_interface)
+            for cidr in cfg.vip_addresses:
+                if str(ipaddress.ip_interface(cidr).ip) not in present:
+                    # systemd-networkd drops addresses it did not set when it is
+                    # restarted, for example by an unattended upgrade.
+                    log(f"{cidr} disappeared from {cfg.vip_interface}, adding it back", 4)
+                    add_address(cfg.vip_interface, cidr)
+            if time.monotonic() - last_announce >= 60:
+                last_announce = time.monotonic()
+                for cidr in cfg.vip_addresses:
+                    announce(cfg.vip_interface, cidr)
+        except Exception as error:
+            log(f"while checking the cluster address: {error or repr(error)}", 4)
+
+
+def remove_addresses(cfg: Config) -> None:
+    present = present_addresses(cfg.vip_interface)
+    for cidr in cfg.vip_addresses:
+        if str(ipaddress.ip_interface(cidr).ip) in present:
+            run(["ip", "address", "del", cidr, "dev", cfg.vip_interface], timeout=10)
+
+
+# --- talking to the other mail server ---------------------------------------
+
+
+def ssh_command(cfg: Config, verb: str) -> list[str]:
+    return [
+        "ssh", "-F", "none", "-i", str(SSH_KEY), "-p", str(cfg.peer_ssh_port),
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
+        "-o", "HostKeyAlias=peer",
+        f"{PEER_USER}@{cfg.peer_address}", verb,
+    ]  # fmt: skip
+
+
+def ask_peer(cfg: Config, verb: str) -> dict[str, Any]:
+    answer: dict[str, Any] = json.loads(run(ssh_command(cfg, verb), timeout=30))
+    return answer
+
+
+def fingerprints(inspected: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Map image names to a hash of their layers.
+
+    Docker has two image stores that give the same image different IDs, and the
+    nodes may not use the same one. The layers are the same in both.
+    """
+    return {
+        name: hashlib.sha256("".join(image["RootFS"]["Layers"]).encode()).hexdigest()
+        for image in inspected
+        for name in image.get("RepoTags") or []
+    }
+
+
+def local_images() -> dict[str, str]:
+    ids = set(run(["docker", "image", "ls", "--quiet", "--no-trunc"]).split())
+    if not ids:
+        return {}
+    return fingerprints(json.loads(run(["docker", "image", "inspect", *sorted(ids)])))
+
+
+def cmd_peer(cfg: Config, args: argparse.Namespace) -> None:
+    """Answer the other node. The only thing its SSH key is allowed to run."""
+    if args.verb == "report":
+        print(json.dumps(local_report(cfg)))
+    elif args.verb == "images":
+        print(json.dumps(local_images()))
+    elif args.verb == "load-images":
+        run(["docker", "load", "--quiet"], timeout=3600, stdin=sys.stdin.buffer)
+        print(json.dumps(local_images()))
+    elif args.verb == "drop-old-images":
+        for name in superseded_images(json.load(sys.stdin), local_images()):
+            run(["docker", "image", "rm", name])
+        run(["docker", "image", "prune", "--force"], timeout=300)
+        print(json.dumps(local_images()))
+
+
+def outdated_images(
+    wanted: Iterable[str], here: dict[str, str], there: dict[str, str]
+) -> list[str]:
+    """Images the other node lacks, or has in a different build.
+
+    Some of mailcow's tags move (mariadb:10.11 for one). Comparing the content
+    keeps the standby from starting an older database server on newer files.
+    """
+    return sorted({name for name in wanted if name in here and there.get(name) != here[name]})
+
+
+def superseded_images(wanted: Iterable[str], present: Iterable[str]) -> list[str]:
+    """Other versions of the images mailcow uses now. Unrelated images stay."""
+    wanted = set(wanted)
+    repositories = {name.rpartition(":")[0] for name in wanted}
+    return sorted(
+        name for name in present if name not in wanted and name.rpartition(":")[0] in repositories
+    )
+
+
+def normalise_reference(reference: str) -> str:
+    """Write image names the way `docker image ls` does."""
+    name, _, digest = reference.partition("@")
+    if digest:
+        return reference
+    return name if ":" in name.rpartition("/")[2] else f"{name}:latest"
+
+
+def stack_images(cfg: Config) -> list[str]:
+    return [normalise_reference(line) for line in compose(cfg, "config", "--images").split()]
+
+
+def cmd_sync_images(cfg: Config, _args: argparse.Namespace) -> None:
+    """Send images the standby lacks straight from this node, without a registry."""
+    if not Drbd.read(cfg).active:
+        log("this node is not active, nothing to do")
+        return
+    wanted, here, there = stack_images(cfg), local_images(), ask_peer(cfg, "images")
+    missing = outdated_images(wanted, here, there)
+    if missing:
+        log(f"sending {len(missing)} images to {cfg.peer_name}: {', '.join(missing)}")
+        with subprocess.Popen(["docker", "save", *missing], stdout=subprocess.PIPE) as save:
+            answer = run(ssh_command(cfg, "load-images"), timeout=3600, stdin=save.stdout)
+        if save.returncode != 0:
+            raise FailoverError("docker save failed")
+        there = json.loads(answer)
+        left = outdated_images(wanted, here, there)
+        if left:
+            raise FailoverError(f"{cfg.peer_name} still lacks {', '.join(left)}")
+    old = superseded_images(wanted, there)
+    if old:
+        log(f"deleting {len(old)} old images on {cfg.peer_name}: {', '.join(old)}")
+        with tempfile.TemporaryFile() as file:
+            file.write(json.dumps(wanted).encode())
+            file.seek(0)
+            run(ssh_command(cfg, "drop-old-images"), timeout=600, stdin=file)
+    log(f"{cfg.peer_name} has all images")
+
+
+# --- status -----------------------------------------------------------------
+
+
+class Severity(enum.IntEnum):
+    OK = 0
+    WARNING = 1
+    CRITICAL = 2
+
+
+def next_kernel_problem() -> str | None:
+    """Notice a new kernel that would boot without DRBD 9."""
+    try:
+        kernel = Path("/boot/vmlinuz").resolve().name.removeprefix("vmlinuz-")
+        version = run(["modinfo", "-k", kernel, "-F", "version", "drbd"], timeout=10).strip()
+    except FailoverError:
+        version = ""
+    if version.startswith("9."):
+        return None
+    return f"kernel {kernel} has no DRBD 9 module, this node will not rejoin after a reboot"
+
+
+def takeover_problem(cfg: Config) -> str | None:
+    """Why drbd-reactor on this node would not start mailcow, if it would not."""
+
+    def show(unit: str, name: str) -> str:
+        return run(["systemctl", "show", "--value", f"--property={name}", unit]).strip()
+
+    if show("drbd-reactor.service", "ActiveState") != "active":
+        return "drbd-reactor is not running"
+    if not Path(f"/etc/drbd-reactor.d/{cfg.resource}.toml").exists():
+        return "drbd-reactor has no config for mailcow"
+    if show(f"drbd-services@{cfg.resource}.target", "LoadState") == "masked":
+        return "mailcow was moved away and is still blocked from coming back"
+    return None
+
+
+def local_report(cfg: Config) -> dict[str, Any]:
+    """What this node knows about itself."""
+    report: dict[str, Any] = {
+        "node": os.uname().nodename,
+        "version": __version__,
+        "docker": None,
+        "drbd_module": None,
+        "stack": read_stack_state(),
+        "maintenance": maintenance_reason(cfg),
+        "kernel_problem": next_kernel_problem(),
+        "takeover_problem": takeover_problem(cfg),
+        "outside": outside_reachable(cfg),
+    }
+    with contextlib.suppress(OSError):
+        report["drbd_module"] = Path("/sys/module/drbd/version").read_text().strip()
+    with contextlib.suppress(FailoverError):
+        report["docker"] = run(
+            ["docker", "version", "--format", "{{.Server.Version}}"], timeout=10
+        ).strip()
+    return report
+
+
+@dataclasses.dataclass(frozen=True)
+class Overview:
+    """Everything `status` and `check` look at, from the node they run on."""
+
+    drbd: Drbd
+    here: dict[str, Any]
+    there: dict[str, Any] | None
+    missing_images: Sequence[str] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class Finding:
+    severity: Severity
+    text: str
+    # True if the other node may be unable to take over, or would lose data.
+    blocks_move: bool = False
+
+
+def gather(cfg: Config) -> Overview:
+    drbd = Drbd.read(cfg)
+    here = local_report(cfg)
+    try:
+        there = ask_peer(cfg, "report")
+    except (FailoverError, ValueError):
+        return Overview(drbd, here, None)
+    missing: list[str] = []
+    if drbd.active and there.get("docker"):
+        with contextlib.suppress(FailoverError, ValueError):
+            missing = outdated_images(stack_images(cfg), local_images(), ask_peer(cfg, "images"))
+    return Overview(drbd, here, there, missing)
+
+
+def assess(cfg: Config, view: Overview) -> list[Finding]:
+    """List what is wrong now or would go wrong in a failover, worst first."""
+    found: list[Finding] = []
+
+    def critical(text: str, *, blocks_move: bool = False) -> None:
+        found.append(Finding(Severity.CRITICAL, text, blocks_move))
+
+    def warning(text: str, *, blocks_move: bool = False) -> None:
+        found.append(Finding(Severity.WARNING, text, blocks_move))
+
+    drbd, here, there = view.drbd, view.here, view.there
+    peer = drbd.peer(cfg.peer_name)
+    if not drbd.quorum:
+        critical(f"{here['node']} has lost quorum")
+    if drbd.disk != "UpToDate":
+        critical(f"the disk on {here['node']} is {drbd.disk}")
+    if peer is None or not peer.connected:
+        critical(
+            f"{cfg.peer_name} is not connected, there is no second copy of new mail",
+            blocks_move=True,
+        )
+    elif peer.disk != "UpToDate":
+        critical(
+            f"the disk on {cfg.peer_name} is {peer.disk} ({peer.synced:.1f}% in sync)",
+            blocks_move=True,
+        )
+    for other in drbd.peers:
+        if other.name != cfg.peer_name and not other.connected:
+            warning(f"tie-breaker {other.name} is not connected, the next failure stops mail")
+
+    active = here if drbd.active else there
+    if not drbd.active and not (peer and peer.role == "Primary"):
+        critical("no node is active, mail is down")
+    elif active is not None:
+        stack = active.get("stack") or {}
+        state = stack.get("state", "unknown")
+        if state == "unhealthy":
+            critical(f"mailcow is unhealthy: {'; '.join(stack.get('critical', []))}")
+        elif state != "healthy" and not state.startswith("maintenance"):
+            warning(f"mailcow is {state}")
+        for problem in stack.get("warnings", []):
+            warning(problem)
+        for volume in stack.get("unreplicated", []):
+            critical(
+                f"volume {volume} is not on the replicated disk, a failover would lose it",
+                blocks_move=True,
+            )
+
+    if there is None:
+        if peer and peer.connected:
+            warning(f"cannot reach {cfg.peer_name} over SSH to check it", blocks_move=True)
+    else:
+        if not there.get("docker"):
+            critical(f"Docker is not running on {there['node']}", blocks_move=True)
+        if there.get("takeover_problem"):
+            critical(f"{there['node']}: {there['takeover_problem']}", blocks_move=True)
+        if there.get("outside") is False:
+            critical(f"{there['node']} cannot reach {cfg.ping_address}", blocks_move=True)
+        for name, label in (("docker", "Docker"), ("drbd_module", "DRBD"), ("version", "tool")):
+            if there.get(name) and here.get(name) and there[name] != here[name]:
+                warning(
+                    f"{label} versions differ: {here['node']} has {here[name]}, "
+                    f"{there['node']} has {there[name]}"
+                )
+    if here.get("takeover_problem"):
+        critical(f"{here['node']}: {here['takeover_problem']}")
+    for report in filter(None, (here, there)):
+        if report.get("maintenance"):
+            warning(f"maintenance on {report['node']}: {report['maintenance']}")
+        if report.get("kernel_problem"):
+            warning(f"{report['node']}: {report['kernel_problem']}")
+    if view.missing_images:
+        warning(
+            f"{cfg.peer_name} lacks {len(view.missing_images)} current images, "
+            "a failover would have to download them"
+        )
+    return sorted(found, key=lambda finding: -finding.severity)
+
+
+def cmd_status(cfg: Config, args: argparse.Namespace) -> None:
+    view = gather(cfg)
+    findings = assess(cfg, view)
+    if not args.json:
+        print(render_status(cfg, view, findings))
+        return
+    data = {
+        "drbd": dataclasses.asdict(view.drbd),
+        "here": view.here,
+        "there": view.there,
+        "findings": [
+            {"severity": finding.severity.name.lower(), "text": finding.text}
+            for finding in findings
+        ],
+    }
+    print(json.dumps(data, indent=2))
+
+
+def render_status(cfg: Config, view: Overview, findings: Sequence[Finding]) -> str:
+    def role_name(role: str) -> str:
+        return {"Primary": "active", "Secondary": "standby"}.get(role, role.lower())
+
+    drbd, here = view.drbd, view.here
+    rows = [(here["node"], role_name(drbd.role), drbd.disk, describe_stack(here))]
+    for peer in drbd.peers:
+        if not peer.connected:
+            note = "not connected"
+        elif peer.diskless:
+            note = "connected"
+        elif peer.disk != "UpToDate":
+            note = f"{peer.synced:.1f}% in sync"
+        else:
+            note = describe_stack(view.there)
+        if peer.name == cfg.peer_name:
+            rows.append((peer.name, role_name(peer.role), peer.disk, note))
+        else:
+            rows.append((peer.name, "tie-breaker", "-", note))
+    width = [max(len(row[column]) for row in rows) for column in range(3)]
+    lines = [
+        f"{name:{width[0]}}  {role:{width[1]}}  {disk:{width[2]}}  {note}"
+        for name, role, disk, note in rows
+    ]
+    lines.append("")
+    lines.append(f"address  {', '.join(cfg.vip_addresses)}")
+    lines.append(f"quorum   {'yes' if drbd.quorum else 'NO'}")
+    lines.append("")
+    if findings:
+        lines.extend(f"{item.severity.name.lower():8}  {item.text}" for item in findings)
+    else:
+        lines.append("ok  mail is running and a failover would work")
+    return "\n".join(lines)
+
+
+def describe_stack(report: dict[str, Any] | None) -> str:
+    if report is None:
+        return "no answer"
+    stack = report.get("stack") or {}
+    if not stack:
+        return "ready" if report.get("docker") else "Docker is not running"
+    return f"mailcow {stack['state']} for {describe_age(time.time() - stack['since'])}"
+
+
+def describe_age(seconds: float) -> str:
+    minutes = int(seconds / 60)
+    if minutes < 120:
+        return f"{minutes} min"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h"
+    return f"{minutes // (24 * 60)} d"
+
+
+def cmd_check(cfg: Config, _args: argparse.Namespace) -> int:
+    """One line and an exit code, in the form monitoring systems expect."""
+    findings = assess(cfg, gather(cfg))
+    if not findings:
+        print("OK - mail is running and a failover would work")
+        return Severity.OK
+    worst = findings[0].severity
+    print(f"{worst.name} - {'; '.join(finding.text for finding in findings)}")
+    return worst
+
+
+# --- commands for the operator ----------------------------------------------
+
+
+def require_active(cfg: Config) -> Drbd:
+    drbd = Drbd.read(cfg)
+    if not drbd.active:
+        active = next((peer.name for peer in drbd.peers if peer.role == "Primary"), None)
+        where = f"run this on {active}" if active else "no node is active"
+        raise FailoverError(f"{os.uname().nodename} is not the active node, {where}")
+    return drbd
+
+
+def cmd_switchover(cfg: Config, args: argparse.Namespace) -> None:
+    """Move mailcow to the other node on purpose."""
+    require_active(cfg)
+    if not args.force:
+        blockers = [item.text for item in assess(cfg, gather(cfg)) if item.blocks_move]
+        if blockers:
+            raise FailoverError(
+                f"not moving mailcow, because {cfg.peer_name} may not be able to run it:\n  "
+                + "\n  ".join(blockers)
+                + "\nUse --force to do it anyway."
+            )
+        users = processes_using(cfg)
+        if users:
+            raise FailoverError(
+                f"not moving mailcow, because this would end: {describe_processes(users)}\n"
+                f"They use {cfg.mountpoint}. A shell does so if it is in {cfg.project_dir}.\n"
+                "Leave that directory and try again, or use --force."
+            )
+        cmd_sync_images(cfg, args)
+    begun = time.monotonic()
+    print(f"stopping mailcow here and handing over to {cfg.peer_name}", flush=True)
+    evict(cfg, wait=True)
+    while time.monotonic() - begun < cfg.start_timeout:
+        with contextlib.suppress(FailoverError, ValueError):
+            report = ask_peer(cfg, "report")
+            if (report.get("stack") or {}).get("state") == "healthy":
+                print(f"mailcow is up on {cfg.peer_name} after {time.monotonic() - begun:.0f}s")
+                return
+        time.sleep(1)
+    raise FailoverError(
+        f"mailcow did not become healthy on {cfg.peer_name}, see 'mailcow-failover status'"
+    )
+
+
+def cmd_maintenance(cfg: Config, args: argparse.Namespace) -> None:
+    if args.mode == "on":
+        RUN_DIR.mkdir(exist_ok=True)
+        MAINTENANCE_FILE.write_text(f"{args.reason}\n")
+    elif args.mode == "off":
+        MAINTENANCE_FILE.unlink(missing_ok=True)
+    reason = maintenance_reason(cfg)
+    print(f"maintenance is on: {reason}" if reason else "maintenance is off")
+
+
+def cmd_update(cfg: Config, args: argparse.Namespace) -> None:
+    """Run mailcow's update.sh the way a replicated setup needs it."""
+    require_active(cfg)
+    with maintenance("mailcow update"):
+        # --skip-start leaves the start to us, after any volume the new version
+        # adds has been put on the replicated disk.
+        env = {**os.environ, "PWD": str(cfg.project_dir)}
+        script = ["./update.sh", "--skip-start", *args.arguments]
+        done = subprocess.run(script, cwd=cfg.project_dir, env=env, check=False)
+        print("starting mailcow", flush=True)
+        start_stack(cfg)
+        if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):
+            raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
+    if done.returncode != 0:
+        raise FailoverError(
+            f"update.sh ended with exit code {done.returncode}, mailcow is running again"
+        )
+    cmd_sync_images(cfg, args)
+
+
+def cmd_is_active(cfg: Config, _args: argparse.Namespace) -> int:
+    """For cron jobs that should only run where mailcow runs."""
+    return 0 if Drbd.read(cfg).active and os.path.ismount(cfg.mountpoint) else 1
+
+
+# --- command line -----------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mailcow-failover", description="Operate a mailcow failover pair."
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def add(
+        name: str, handler: Callable[..., int | None], text: str | None = None
+    ) -> argparse.ArgumentParser:
+        # Without a help text argparse leaves the command out of the list.
+        command = (
+            commands.add_parser(name, help=text, description=text)
+            if text
+            else commands.add_parser(name)
+        )
+        command.set_defaults(handler=handler)
+        return command
+
+    add("status", cmd_status, "show both nodes and anything that needs attention").add_argument(
+        "--json", action="store_true"
+    )
+    add("check", cmd_check, "one-line result with an exit code, for monitoring")
+    add("switchover", cmd_switchover, "move mailcow to the other node").add_argument(
+        "--force", action="store_true", help="move even if the other node looks unfit"
+    )
+    mode = add("maintenance", cmd_maintenance, "pause repairs and health-based failovers")
+    mode.add_argument("mode", choices=("on", "off", "show"), nargs="?", default="show")
+    mode.add_argument("reason", nargs="?", default="requested by the operator")
+    update = add("update", cmd_update, "update mailcow and the standby's images")
+    update.add_argument(
+        "arguments", nargs=argparse.REMAINDER, help="passed on to mailcow's update.sh"
+    )
+    add("sync-images", cmd_sync_images, "copy container images to the standby")
+    add("is-active", cmd_is_active, "exit 0 on the active node, for cron jobs")
+
+    # Used by systemd and by the other node.
+    add("run", cmd_run)
+    add("teardown", cmd_teardown)
+    add("boot", cmd_boot)
+    add("peer", cmd_peer).add_argument("verb", choices=PEER_VERBS)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if os.geteuid() != 0:
+            raise FailoverError("this needs root rights")
+        # Do not keep the disk busy ourselves when called from mailcow's directory.
+        os.chdir("/")
+        return int(args.handler(Config.load(), args) or 0)
+    except (FailoverError, OSError) as error:
+        print(f"mailcow-failover: {error}", file=sys.stderr)
+        # 3 means "unknown" to monitoring systems.
+        return 3 if args.command == "check" else 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

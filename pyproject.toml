@@ -1,0 +1,15 @@
+# Development settings only. Nothing here is installed on the servers.
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "PTH", "RET", "SIM", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+platform = "linux"
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]

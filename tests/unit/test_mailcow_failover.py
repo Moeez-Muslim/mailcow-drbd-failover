@@ -1,0 +1,552 @@
+import ipaddress
+import json
+import os
+import socket
+import threading
+import time
+from pathlib import Path
+
+import mailcow_failover as mf
+import pytest
+
+SETTINGS = {
+    "resource": "mailcow",
+    "mountpoint": "/srv/mailcow",
+    "project_dir": "/opt/mailcow-dockerized",
+    "project_name": "mailcowdockerized",
+    "vip_interface": "eth0",
+    "vip_addresses": ["192.0.2.10/24"],
+    "peer_name": "mail-b",
+    "peer_address": "10.0.0.12",
+}
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return mf.Config.from_dict(
+        SETTINGS | {"mountpoint": str(tmp_path / "srv"), "project_dir": str(tmp_path / "mailcow")}
+    )
+
+
+def standby(**changes):
+    """The other mail server, as DRBD on the active node sees it."""
+    peer = {
+        "name": "mail-b",
+        "connected": True,
+        "role": "Secondary",
+        "disk": "UpToDate",
+        "diskless": False,
+        "synced": 100.0,
+    }
+    return mf.Peer(**(peer | changes))
+
+
+def drbd(peer=None, *, role="Primary", disk="UpToDate", quorum=True, witness_connected=True):
+    witness = mf.Peer("witness", witness_connected, "Secondary", "Diskless", True, 0.0)
+    return mf.Drbd(role, disk, quorum, (peer or standby(), witness))
+
+
+def report(node, **changes):
+    return {
+        "node": node,
+        "version": "0.1.0",
+        "docker": "29.10.2",
+        "drbd_module": "9.3.4",
+        "stack": {},
+        "maintenance": None,
+        "kernel_problem": None,
+        "takeover_problem": None,
+        "outside": True,
+    } | changes
+
+
+def stack(**changes):
+    return {
+        "state": "healthy",
+        "since": time.time(),
+        "critical": [],
+        "warnings": [],
+        "unreplicated": [],
+    } | changes
+
+
+class TestConfig:
+    def test_defaults_and_types(self):
+        cfg = mf.Config.from_dict(SETTINGS)
+        assert cfg.volume_root == Path("/srv/mailcow/volumes")
+        assert cfg.vip_addresses == ("192.0.2.10/24",)
+        assert "postfix-mailcow" in cfg.critical_services
+
+    def test_a_typo_is_not_ignored(self):
+        with pytest.raises(mf.FailoverError, match="failover_atfer"):
+            mf.Config.from_dict(SETTINGS | {"failover_atfer": 60})
+
+    def test_missing_settings_are_named(self):
+        incomplete = {key: value for key, value in SETTINGS.items() if key != "peer_address"}
+        with pytest.raises(mf.FailoverError, match="peer_address"):
+            mf.Config.from_dict(incomplete)
+
+
+class TestDrbd:
+    def test_parses_real_output(self):
+        """drbd-status.json was taken from a standby during its first sync."""
+        text = (Path(__file__).parent / "drbd-status.json").read_text()
+        state = mf.Drbd.parse(text)
+        assert not state.active
+        assert state.disk == "UpToDate"
+        assert state.quorum
+        other = state.peer("lima-mcha-b")
+        assert other.connected
+        assert other.disk == "Inconsistent"
+        assert 80 < other.synced < 100
+        assert not other.diskless
+        assert state.peer("lima-mcha-w").diskless
+
+    def test_unknown_peer(self):
+        assert drbd().peer("nobody") is None
+
+
+class TestVolumes:
+    target = Path("/srv/mailcow/volumes/vmail-vol-1")
+
+    def plan(self, spec=None, existing=None, target_has_data=False):
+        return mf.plan_volume(spec or {"name": "x"}, existing, self.target, target_has_data)
+
+    def test_new_volume_is_created_on_the_replicated_disk(self):
+        assert self.plan() is mf.VolumeStep.CREATE
+
+    def test_mapped_volume_is_left_alone(self):
+        existing = {"Options": {"device": str(self.target)}}
+        assert self.plan(existing=existing, target_has_data=True) is mf.VolumeStep.KEEP
+
+    def test_volume_created_behind_our_back_is_copied_over(self):
+        assert self.plan(existing={"Options": None}) is mf.VolumeStep.ADOPT
+
+    def test_replicated_data_wins_over_a_stale_local_volume(self):
+        step = self.plan(existing={"Options": None}, target_has_data=True)
+        assert step is mf.VolumeStep.DISPLACE
+
+    @pytest.mark.parametrize(
+        ("spec", "existing"),
+        [
+            ({"name": "x", "external": True}, None),
+            ({"name": "x", "driver_opts": {"type": "nfs"}}, None),
+            ({"name": "x"}, {"Options": {"device": "/data"}}),
+        ],
+    )
+    def test_volumes_the_operator_placed_are_not_touched(self, spec, existing):
+        assert self.plan(spec=spec, existing=existing) is mf.VolumeStep.FOREIGN
+
+    def test_displacing_keeps_the_files(self, tmp_path, monkeypatch):
+        commands = []
+        monkeypatch.setattr(mf, "run", lambda argv, **_: commands.append(argv) or "")
+        monkeypatch.setattr(mf, "DISPLACED_DIR", tmp_path / "displaced")
+        data = tmp_path / "_data"
+        data.mkdir()
+        (data / "mail").write_text("important")
+        mf.displace_volume("vmail", data)
+        kept = list((tmp_path / "displaced").glob("vmail-*/mail"))
+        assert [file.read_text() for file in kept] == ["important"]
+        assert commands == [["docker", "volume", "rm", "vmail"]]
+
+    def test_unreplicated_volumes(self, cfg, monkeypatch):
+        volumes = [
+            {"Name": "good", "Options": {"device": f"{cfg.mountpoint}/volumes/good"}},
+            {"Name": "plain", "Options": None},
+            {"Name": "elsewhere", "Options": {"device": f"{cfg.mountpoint}-old/volumes/x"}},
+        ]
+        monkeypatch.setattr(
+            mf, "run", lambda argv, **_: json.dumps(volumes) if "inspect" in argv else "a b c"
+        )
+        assert mf.unreplicated_volumes(cfg) == ["plain", "elsewhere"]
+
+
+class TestContainers:
+    @staticmethod
+    def judge(**states):
+        containers = {
+            name.replace("_", "-"): {"state": state, "status": status}
+            for name, (state, status) in states.items()
+        }
+        return mf.judge_containers(containers, ["postfix-mailcow"])
+
+    def test_missing_critical_container(self):
+        assert self.judge().critical == ["postfix-mailcow has no container"]
+
+    @pytest.mark.parametrize(
+        ("state", "status", "bad"),
+        [
+            ("running", "Up 2 hours", False),
+            ("running", "Up 1 hour (healthy)", False),
+            ("running", "Up 5 seconds (health: starting)", False),
+            ("running", "Up 1 hour (unhealthy)", True),
+            ("restarting", "Restarting (1) 3 seconds ago", True),
+            ("exited", "Exited (137) 1 minute ago", True),
+        ],
+    )
+    def test_states(self, state, status, bad):
+        health = self.judge(postfix_mailcow=(state, status))
+        assert bool(health.critical) is bad
+        assert not health.warnings
+
+    def test_other_containers_only_warn(self):
+        health = self.judge(
+            postfix_mailcow=("running", "Up"), olefy_mailcow=("exited", "Exited (1)")
+        )
+        assert not health.critical
+        assert health.warnings == ["olefy-mailcow is exited"]
+
+
+class TestGreeting:
+    @pytest.fixture
+    def server(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+
+        def serve(greeting):
+            def answer():
+                connection, _ = listener.accept()
+                with connection:
+                    connection.sendall(greeting)
+                    connection.recv(64)
+
+            threading.Thread(target=answer, daemon=True).start()
+            return listener.getsockname()[1]
+
+        yield serve
+        listener.close()
+
+    def test_expected_greeting(self, server):
+        port = server(b"220 mail ESMTP\r\n")
+        mf.probe_greeting("127.0.0.1", port, "220", "QUIT", timeout=2)
+
+    def test_wrong_greeting(self, server):
+        port = server(b"421 go away\r\n")
+        with pytest.raises(mf.FailoverError, match="421"):
+            mf.probe_greeting("127.0.0.1", port, "220", "QUIT", timeout=2)
+
+    def test_nobody_listens(self):
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        with pytest.raises(mf.FailoverError, match="no answer"):
+            mf.probe_greeting("127.0.0.1", port, "220", "QUIT", timeout=2)
+
+
+class TestEscalation:
+    """Checks run every 10 seconds, repairs after 30 and failovers after 120."""
+
+    @staticmethod
+    def play(until, healthy=False, can_fail_over=True):
+        escalation = mf.Escalation(repair_after=30, failover_after=120)
+        steps = {}
+        for now in range(0, until + 1, 10):
+            action = escalation.next_action(now, healthy, lambda: can_fail_over)
+            if action is not mf.Action.NOTHING:
+                steps[now] = action.value
+            if action is mf.Action.FAIL_OVER:
+                break
+        return steps
+
+    def test_healthy(self):
+        assert self.play(600, healthy=True) == {}
+
+    def test_short_trouble_is_left_to_docker(self):
+        assert self.play(20) == {}
+
+    def test_repair_comes_before_failover(self):
+        assert self.play(600) == {30: "repair", 120: "fail over"}
+
+    def test_keeps_repairing_if_a_failover_would_not_help(self):
+        steps = self.play(400, can_fail_over=False)
+        assert steps == {30: "repair", 120: "repair", 240: "repair", 360: "repair"}
+
+    def test_the_other_node_is_only_asked_when_it_matters(self):
+        asked = []
+        escalation = mf.Escalation(repair_after=30, failover_after=120)
+        for now in range(0, 241, 10):
+            escalation.next_action(now, False, lambda now=now: asked.append(now))
+        assert asked == [120, 240]
+
+    def test_recovery_starts_the_clock_again(self):
+        escalation = mf.Escalation(repair_after=30, failover_after=120)
+        for now in range(0, 111, 10):
+            escalation.next_action(now, False, lambda: True)
+        escalation.next_action(115, True, lambda: True)
+        assert escalation.next_action(120, False, lambda: True) is mf.Action.NOTHING
+
+
+class TestFailoverWouldHelp:
+    @pytest.fixture
+    def ask(self, cfg, monkeypatch):
+        def answer(peer=None, says=None, failovers=0):
+            def ask_peer(*_):
+                if says is None:
+                    raise mf.FailoverError("connection refused")
+                return says
+
+            monkeypatch.setattr(mf, "read_failovers", lambda _: [{}] * failovers)
+            monkeypatch.setattr(mf.Drbd, "read", classmethod(lambda *_: drbd(peer)))
+            monkeypatch.setattr(mf, "ask_peer", ask_peer)
+            return mf.failover_would_help(cfg)
+
+        return answer
+
+    def test_healthy_peer(self, ask):
+        assert ask(says=report("mail-b"))
+
+    @pytest.mark.parametrize(
+        "peer", [standby(connected=False), standby(disk="Inconsistent"), standby(disk="Outdated")]
+    )
+    def test_peer_without_current_data(self, ask, peer):
+        assert not ask(peer, says=report("mail-b"))
+
+    @pytest.mark.parametrize(
+        "obstacle",
+        [
+            {"docker": None},
+            {"outside": False},
+            {"takeover_problem": "drbd-reactor is not running"},
+        ],
+    )
+    def test_peer_that_would_not_do_better(self, ask, obstacle):
+        assert not ask(says=report("mail-b", **obstacle))
+
+    def test_no_ssh_does_not_block_a_failover(self, ask):
+        assert ask(says=None)
+
+    def test_stops_going_back_and_forth(self, ask):
+        assert ask(says=report("mail-b"), failovers=1)
+        assert not ask(says=report("mail-b"), failovers=2)
+
+
+class TestFailoverLog:
+    def test_forgets_old_entries_and_survives_garbage(self):
+        entries = json.dumps([{"time": 100}, {"time": 4000}])
+        assert mf.recent_failovers(entries, now=5000, window=3600) == [{"time": 4000}]
+        assert mf.recent_failovers("not json", now=0, window=1) == []
+
+    def test_is_kept_on_the_replicated_disk(self, cfg):
+        cfg.mountpoint.mkdir()
+        mf.record_failover(cfg, "postfix-mailcow is exited")
+        mf.record_failover(cfg, "again")
+        assert [entry["reason"] for entry in mf.read_failovers(cfg)] == [
+            "postfix-mailcow is exited",
+            "again",
+        ]
+        assert cfg.mountpoint in cfg.failover_log.parents
+
+    def test_a_broken_disk_does_not_prevent_the_failover(self, cfg):
+        cfg.mountpoint.write_text("not a directory, so writing below it fails")
+        mf.record_failover(cfg, "disk is read-only")
+
+
+class TestMaintenance:
+    @pytest.fixture
+    def proc(self, cfg, tmp_path):
+        cfg.project_dir.mkdir()
+
+        def add(pid, cwd, *argv):
+            entry = tmp_path / "proc" / str(pid)
+            entry.mkdir(parents=True)
+            (entry / "cmdline").write_bytes(b"\0".join(word.encode() for word in argv) + b"\0")
+            (entry / "cwd").symlink_to(cwd)
+            return entry.parent
+
+        return add
+
+    def test_notices_a_running_update(self, cfg, proc):
+        assert mf.mailcow_script_running(cfg, proc(10, "/", "/usr/sbin/sshd")) is None
+        processes = proc(11, cfg.project_dir, "bash", "./update.sh", "--force")
+        assert mf.mailcow_script_running(cfg, processes) == "update.sh"
+
+    def test_ignores_the_same_name_elsewhere(self, cfg, proc, tmp_path):
+        processes = proc(11, tmp_path, "bash", "./update.sh")
+        assert mf.mailcow_script_running(cfg, processes) is None
+
+
+class TestImages:
+    def test_same_tag_different_build(self):
+        here = {"mariadb:10.11": "new", "redis:7": "same"}
+        there = {"mariadb:10.11": "old", "redis:7": "same"}
+        assert mf.outdated_images(here, here, there) == ["mariadb:10.11"]
+
+    def test_images_we_do_not_have_cannot_be_sent(self):
+        assert mf.outdated_images(["a:1", "b:1"], {"a:1": "x"}, {}) == ["a:1"]
+
+    def test_only_older_versions_of_our_images_are_deleted(self):
+        wanted = ["ghcr.io/mailcow/clamd:1.71", "redis:7"]
+        present = [*wanted, "ghcr.io/mailcow/clamd:1.70", "redis:6", "postgres:17"]
+        assert mf.superseded_images(wanted, present) == ["ghcr.io/mailcow/clamd:1.70", "redis:6"]
+
+    def test_fingerprint_ignores_the_image_id(self):
+        """The same image as each of Docker's two image stores describes it."""
+        layers = {"Type": "layers", "Layers": ["sha256:aa", "sha256:bb"]}
+        classic = {"Id": "sha256:config", "RepoTags": ["redis:7"], "RootFS": layers}
+        containerd = {"Id": "sha256:index", "RepoTags": ["redis:7"], "RootFS": layers}
+        assert mf.fingerprints([classic]) == mf.fingerprints([containerd])
+        changed = classic | {"RootFS": {"Layers": ["sha256:aa", "sha256:cc"]}}
+        assert mf.fingerprints([classic]) != mf.fingerprints([changed])
+
+    def test_untagged_images_have_no_name(self):
+        assert mf.fingerprints([{"RepoTags": None, "RootFS": {"Layers": []}}]) == {}
+
+    @pytest.mark.parametrize(
+        ("written", "listed"),
+        [
+            ("mariadb", "mariadb:latest"),
+            ("mariadb:10.11", "mariadb:10.11"),
+            ("registry:5000/clamd", "registry:5000/clamd:latest"),
+            ("ghcr.io/mailcow/clamd:1.4", "ghcr.io/mailcow/clamd:1.4"),
+        ],
+    )
+    def test_reference_names(self, written, listed):
+        assert mf.normalise_reference(written) == listed
+
+
+class TestAnnouncements:
+    mac = bytes.fromhex("5255550e3530")
+
+    def test_arp(self):
+        frame = mf.gratuitous_arp(self.mac, ipaddress.IPv4Address("192.0.2.10"))
+        assert len(frame) == 42
+        assert frame[:6] == b"\xff" * 6
+        assert frame[6:12] == frame[22:28] == self.mac
+        assert frame[12:14] == b"\x08\x06"
+        # Sender and target address are both the announced one.
+        assert frame[28:32] == frame[38:42] == bytes([192, 0, 2, 10])
+
+    def test_ndp(self):
+        address = ipaddress.IPv6Address("2001:db8::10")
+        packet = mf.neighbour_advertisement(self.mac, address)
+        assert len(packet) == 32
+        assert packet[0] == 136
+        assert packet[4] == 0x20
+        assert packet[8:24] == address.packed
+        assert packet[24:26] == b"\x02\x01"
+        assert packet[26:] == self.mac
+
+
+class TestAssessment:
+    @pytest.fixture
+    def assess(self, cfg):
+        def run(state=None, here=None, there=None, missing=()):
+            view = mf.Overview(
+                state or drbd(), here or report("mail-a", stack=stack()), there, missing
+            )
+            return mf.assess(cfg, view)
+
+        return run
+
+    def test_nothing_to_report(self, assess):
+        assert assess(there=report("mail-b")) == []
+
+    def test_the_standby_comes_to_the_same_verdict(self, assess):
+        seen_from_standby = drbd(standby(role="Primary"), role="Secondary")
+        active = report("mail-b", stack=stack())
+        assert assess(seen_from_standby, here=report("mail-a"), there=active) == []
+
+    def test_no_active_node(self, assess):
+        found = assess(drbd(role="Secondary"), here=report("mail-a"), there=report("mail-b"))
+        assert [item.text for item in found] == ["no node is active, mail is down"]
+
+    @pytest.mark.parametrize(
+        ("changes", "text"),
+        [
+            ({"state": drbd(standby(connected=False))}, "no second copy"),
+            ({"state": drbd(standby(disk="Inconsistent", synced=40.0))}, "40.0% in sync"),
+            ({"there": report("mail-b", docker=None)}, "Docker is not running on mail-b"),
+            (
+                {"there": report("mail-b", takeover_problem="drbd-reactor is not running")},
+                "mail-b: drbd-reactor is not running",
+            ),
+            ({"there": report("mail-b", outside=False)}, "mail-b cannot reach"),
+            (
+                {"here": report("mail-a", stack=stack(unreplicated=["new-vol-1"]))},
+                "new-vol-1 is not on the replicated disk",
+            ),
+        ],
+    )
+    def test_critical_and_a_reason_not_to_move(self, assess, changes, text):
+        worst = assess(**({"there": report("mail-b")} | changes))[0]
+        assert worst.severity is mf.Severity.CRITICAL
+        assert text in worst.text
+        assert worst.blocks_move
+
+    @pytest.mark.parametrize(
+        ("changes", "text"),
+        [
+            ({"state": drbd(disk="Diskless")}, "disk on mail-a is Diskless"),
+            (
+                {
+                    "here": report(
+                        "mail-a", stack=stack(state="unhealthy", critical=["nginx is exited"])
+                    )
+                },
+                "nginx is exited",
+            ),
+        ],
+    )
+    def test_trouble_on_this_node_is_a_reason_to_move(self, assess, changes, text):
+        found = assess(there=report("mail-b"), **changes)
+        assert found[0].severity is mf.Severity.CRITICAL
+        assert text in found[0].text
+        assert not any(item.blocks_move for item in found)
+
+    @pytest.mark.parametrize(
+        ("changes", "text"),
+        [
+            ({"state": drbd(witness_connected=False)}, "tie-breaker witness is not connected"),
+            ({"missing": ["mariadb:10.11"]}, "lacks 1 current images"),
+            ({"there": None}, "cannot reach mail-b over SSH"),
+            ({"there": report("mail-b", docker="28.0.0")}, "mail-a has 29.10.2, mail-b has 28.0.0"),
+            ({"there": report("mail-b", maintenance="testing")}, "maintenance on mail-b: testing"),
+        ],
+    )
+    def test_warnings(self, assess, changes, text):
+        found = assess(**({"there": report("mail-b")} | changes))
+        assert [item.severity.name for item in found] == ["WARNING"]
+        assert text in found[0].text
+
+    def test_worst_comes_first(self, assess):
+        found = assess(there=report("mail-b", docker=None, maintenance="testing"))
+        assert [item.severity.name for item in found] == ["CRITICAL", "WARNING"]
+
+
+def test_status_table(cfg):
+    here = report("mail-a", stack=stack(since=time.time() - 7500))
+    view = mf.Overview(drbd(), here, report("mail-b"))
+    lines = mf.render_status(cfg, view, []).splitlines()
+    assert lines[0].split() == [
+        "mail-a",
+        "active",
+        "UpToDate",
+        "mailcow",
+        "healthy",
+        "for",
+        "2",
+        "h",
+    ]
+    assert lines[1].split() == ["mail-b", "standby", "UpToDate", "ready"]
+    assert lines[2].split() == ["witness", "tie-breaker", "-", "connected"]
+    assert lines[-1].startswith("ok")
+
+
+def test_a_failed_command_shows_its_last_line():
+    with pytest.raises(mf.FailoverError, match="failed: the reason"):
+        mf.run(["sh", "-c", "echo noise >&2; echo the reason >&2; exit 3"])
+
+
+def test_compose_sees_the_path_as_the_operator_types_it(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert mf.run(["sh", "-c", "echo $PWD"], cwd=link).strip() == os.fspath(link)
+
+
+def test_the_ssh_key_cannot_do_more_than_the_sudo_rules_allow():
+    """The verbs are listed in the tool and in the role. They have to match."""
+    role = Path(__file__).parents[2] / "roles/failover/tasks/peer.yml"
+    rules = role.read_text()
+    for verb in mf.PEER_VERBS:
+        assert f"/usr/local/sbin/mailcow-failover peer {verb}" in rules
+    assert rules.count("mailcow-failover peer ") == len(mf.PEER_VERBS) + 1
