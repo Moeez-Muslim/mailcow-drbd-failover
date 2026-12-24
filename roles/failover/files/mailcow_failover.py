@@ -846,6 +846,7 @@ def apply_changes(cfg: Config) -> None:
     if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):
         raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
     release_clients()
+    report_health(cfg, check_stack(cfg, probe=False))
 
 
 def wait_until_healthy(cfg: Config, deadline: float) -> bool:
@@ -1805,10 +1806,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("mode", choices=("on", "off", "show"), nargs="?", default="show")
     mode.add_argument("reason", nargs="?", default="requested by the operator")
     add("up", cmd_up, "apply changes to mailcow.conf or the Compose files")
-    update = add("update", cmd_update, "update mailcow and the standby's images")
-    update.add_argument(
-        "arguments", nargs=argparse.REMAINDER, help="passed on to mailcow's update.sh"
-    )
+    add("update", cmd_update, "update mailcow, any arguments go to its update.sh")
     add("sync-images", cmd_sync_images, "copy container images to the standby")
     add("is-active", cmd_is_active, "exit 0 on the active node, for cron jobs")
 
@@ -1820,8 +1818,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = build_parser()
+    args, others = parser.parse_known_args(argv)
+    if args.command == "update":
+        args.arguments = others
+    elif others:
+        parser.error(f"unrecognized arguments: {' '.join(others)}")
+    return args
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args(argv)
     try:
         if os.geteuid() != 0:
             raise FailoverError("this needs root rights")

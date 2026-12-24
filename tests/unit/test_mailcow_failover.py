@@ -789,3 +789,15 @@ def test_the_ssh_key_cannot_do_more_than_the_sudo_rules_allow():
     for verb in mf.PEER_VERBS:
         assert f"/usr/local/sbin/mailcow-failover peer {verb}" in rules
     assert rules.count("mailcow-failover peer ") == len(mf.PEER_VERBS) + 1
+
+
+class TestArguments:
+    def test_update_hands_on_all_arguments(self):
+        args = mf.parse_args(["update", "--force", "--skip-ping-check"])
+        assert args.arguments == ["--force", "--skip-ping-check"]
+        assert mf.parse_args(["update"]).arguments == []
+
+    def test_other_commands_refuse_unknown_arguments(self, capsys):
+        with pytest.raises(SystemExit):
+            mf.parse_args(["switchover", "--froce"])
+        assert "--froce" in capsys.readouterr().err
