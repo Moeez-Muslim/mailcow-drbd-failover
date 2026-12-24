@@ -1,0 +1,64 @@
+---
+# First installation only. One node takes the disk, puts mailcow on it and lets
+# go again. From then on drbd-reactor decides who holds the disk.
+- name: Take the disk
+  ansible.builtin.command: drbdadm primary {{ drbd_resource }}
+  changed_when: false
+
+- name: Set up the replicated disk
+  block:
+    - name: Look for a filesystem
+      ansible.builtin.command: blkid --probe --output value --match-tag TYPE {{ mailcow_device }}
+      register: mailcow_device_content
+      changed_when: false
+      failed_when: mailcow_device_content.rc not in [0, 2]
+
+    - name: Create the filesystem
+      ansible.builtin.command: >-
+        mkfs.{{ mailcow_filesystem }} -q -L mailcow
+        {{ '-m 1' if mailcow_filesystem == 'ext4' else '' }} {{ mailcow_device }}
+      when: mailcow_device_content.rc == 2
+      changed_when: true
+
+    - name: Mount it
+      ansible.builtin.systemd_service:
+        name: "{{ mailcow_mount_unit }}"
+        state: started
+
+    - name: Download mailcow
+      ansible.builtin.git:
+        repo: "{{ mailcow_repository }}"
+        dest: "{{ mailcow_mountpoint }}/mailcow-dockerized"
+        version: "{{ mailcow_branch }}"
+        update: false
+
+    - name: Generate mailcow.conf with fresh passwords
+      ansible.builtin.command:
+        cmd: ./generate_config.sh
+        chdir: "{{ mailcow_directory }}"
+        creates: "{{ mailcow_directory }}/mailcow.conf"
+      environment:
+        MAILCOW_HOSTNAME: "{{ mailcow_hostname }}"
+        MAILCOW_TZ: "{{ mailcow_timezone }}"
+        MAILCOW_BRANCH: "{{ mailcow_branch }}"
+        SKIP_CLAMD: "{{ mailcow_conf['SKIP_CLAMD'] | default('n') }}"
+        ENABLE_IPV6: "{{ mailcow_conf_managed['ENABLE_IPV6'] }}"
+
+    - name: Set our options
+      ansible.builtin.import_tasks: options.yml
+
+    - name: Download mailcow's images, which takes a few minutes
+      ansible.builtin.command:
+        cmd: docker compose pull --quiet
+        chdir: "{{ mailcow_directory }}"
+      changed_when: true
+
+  always:
+    - name: Unmount it
+      ansible.builtin.systemd_service:
+        name: "{{ mailcow_mount_unit }}"
+        state: stopped
+
+    - name: Release the disk
+      ansible.builtin.command: drbdadm secondary {{ drbd_resource }}
+      changed_when: false

@@ -1,5 +1,9 @@
 ---
 profile: production
+skip_list:
+  # roles/cluster holds settings that several roles share. A cluster_ prefix
+  # would hide what each of them belongs to.
+  - var-naming[no-role-prefix]
 exclude_paths:
   - .github/
   - .venv/

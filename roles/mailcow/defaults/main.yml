@@ -1,0 +1,5 @@
+---
+mailcow_filesystem: ext4
+mailcow_repository: https://github.com/mailcow/mailcow-dockerized
+mailcow_branch: master
+mailcow_timezone: Etc/UTC

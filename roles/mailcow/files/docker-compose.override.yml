@@ -1,0 +1,11 @@
+---
+# Created once by mailcow-drbd-failover. It is yours now, add to it as you like.
+#
+# Postfix, nginx and others wait until Unbound has proven that DNS works. That
+# takes a few seconds, but Docker only looks after 30. Looking every second while
+# the container starts saves those seconds in every failover.
+services:
+  unbound-mailcow:
+    healthcheck:
+      start_period: 60s
+      start_interval: 1s

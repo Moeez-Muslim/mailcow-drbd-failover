@@ -1,0 +1,64 @@
+---
+- name: Install what mailcow's scripts need
+  ansible.builtin.apt:
+    name:
+      - curl
+      - git
+      - jq
+      - openssl
+      - "{{ 'xfsprogs' if mailcow_filesystem == 'xfs' else 'e2fsprogs' }}"
+
+- name: Look for an existing mailcow
+  ansible.builtin.stat:
+    path: "{{ mailcow_directory }}"
+  register: mailcow_existing
+
+- name: Leave an existing installation alone
+  ansible.builtin.assert:
+    that: not mailcow_existing.stat.exists or mailcow_existing.stat.islnk
+    fail_msg: >-
+      {{ inventory_hostname }} already has mailcow in {{ mailcow_directory }}.
+      Nothing was changed. docs/migration.md explains how to move it into the cluster.
+    quiet: true
+
+- name: Create the mount point
+  ansible.builtin.file:
+    path: "{{ mailcow_mountpoint }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Nothing can be written into the directory while the disk is not mounted, so
+# mail can never end up hidden underneath it.
+- name: Protect the empty mount point
+  ansible.builtin.shell: |
+    set -o pipefail
+    mountpoint --quiet "$dir" && exit 0
+    lsattr -d "$dir" | cut -d ' ' -f 1 | grep --quiet i && exit 0
+    chattr +i "$dir" && echo changed
+  args:
+    executable: /bin/bash
+  environment:
+    dir: "{{ mailcow_mountpoint }}"
+  register: mailcow_protect
+  changed_when: "'changed' in mailcow_protect.stdout"
+
+- name: Link mailcow's usual directory to the replicated disk
+  ansible.builtin.file:
+    src: "{{ mailcow_mountpoint }}/mailcow-dockerized"
+    dest: "{{ mailcow_directory }}"
+    state: link
+    force: true
+
+- name: Describe the mount for systemd
+  ansible.builtin.template:
+    src: storage.mount.j2
+    dest: /etc/systemd/system/{{ mailcow_mount_unit }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Make systemd read it now
+  ansible.builtin.meta: flush_handlers

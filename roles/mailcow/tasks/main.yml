@@ -1,0 +1,31 @@
+---
+- name: Prepare both mail servers
+  ansible.builtin.import_tasks: node.yml
+
+- name: Ask DRBD who is active
+  ansible.builtin.command: drbdadm role {{ drbd_resource }}
+  register: mailcow_drbd_role
+  changed_when: false
+
+- name: Remember the active node
+  ansible.builtin.set_fact:
+    mailcow_active_node: >-
+      {{ groups['mail_nodes'] | map('extract', hostvars)
+         | selectattr('mailcow_drbd_role.stdout', 'equalto', 'Primary')
+         | map(attribute='inventory_hostname') | first | default('none') }}
+
+- name: See whether the cluster has been set up before
+  ansible.builtin.stat:
+    path: /etc/drbd-reactor.d/{{ drbd_resource }}.toml
+  register: mailcow_cluster_config
+
+- name: Install mailcow on the replicated disk
+  ansible.builtin.include_tasks: bootstrap.yml
+  when:
+    - inventory_hostname == groups['mail_nodes'][0]
+    - mailcow_active_node == 'none'
+    - groups['mail_nodes'] | map('extract', hostvars, ['mailcow_cluster_config', 'stat', 'exists']) is not any
+
+- name: Keep mailcow.conf up to date on the active node
+  ansible.builtin.include_tasks: options.yml
+  when: inventory_hostname == mailcow_active_node

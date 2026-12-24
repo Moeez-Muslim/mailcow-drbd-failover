@@ -1,0 +1,21 @@
+---
+- name: Set options in mailcow.conf
+  ansible.builtin.lineinfile:
+    path: "{{ mailcow_directory }}/mailcow.conf"
+    regexp: ^#?{{ item.key }}=
+    line: "{{ item.key }}={{ item.value }}"
+  loop: "{{ mailcow_conf_managed | combine(mailcow_conf) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  diff: false
+  notify: Apply mailcow config
+
+- name: Make mailcow start faster, unless there is an override file already
+  ansible.builtin.copy:
+    src: docker-compose.override.yml
+    dest: "{{ mailcow_directory }}/docker-compose.override.yml"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+  notify: Apply mailcow config

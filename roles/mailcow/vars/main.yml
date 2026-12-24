@@ -1,0 +1,12 @@
+---
+mailcow_device: /dev/drbd{{ drbd_minor }}
+mailcow_mount_unit: "{{ mailcow_mountpoint | trim('/') | replace('-', '\\x2d') | replace('/', '-') }}.mount"
+
+mailcow_conf_managed:
+  MAILCOW_HOSTNAME: "{{ mailcow_hostname }}"
+  TZ: "{{ mailcow_timezone }}"
+  # Outgoing mail has to leave from the cluster address. That is the one with
+  # the PTR record, and the one that stays the same after a failover.
+  SNAT_TO_SOURCE: "{{ mailcow_vip | split('/') | first }}"
+  SNAT6_TO_SOURCE: "{{ mailcow_vip6 | split('/') | first }}"
+  ENABLE_IPV6: "{{ 'true' if mailcow_vip6 else 'false' }}"
