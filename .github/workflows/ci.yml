@@ -1,0 +1,51 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: YAML
+        run: yamllint --strict .
+      - name: Ansible
+        run: |
+          ansible-lint --offline
+          ansible-playbook --syntax-check -i inventory/example site.yml
+      - name: Python
+        run: |
+          ruff check .
+          ruff format --check .
+          mypy roles/failover/files/mailcow_failover.py
+      - name: Shell
+        run: |
+          shellcheck lab/lab.sh
+          shfmt -d -i 2 -ci lab/lab.sh
+
+  unit:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        # 3.12 is what Ubuntu 24.04 has, and so what the tool runs on.
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pytest
+      - run: pytest
