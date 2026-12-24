@@ -1,0 +1,22 @@
+# local inventories hold real hostnames and addresses
+/inventory/*
+!/inventory/example/
+
+# secrets
+*.key
+*.pem
+.vault_pass*
+
+# tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ansible/
+/collections/
+/tests/e2e/results/
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/
