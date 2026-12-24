@@ -1,3 +1,4 @@
+import http.server
 import ipaddress
 import json
 import os
@@ -229,6 +230,42 @@ class TestGreeting:
             port = closed.getsockname()[1]
         with pytest.raises(mf.FailoverError, match="no answer"):
             mf.probe_greeting("127.0.0.1", port, "220", "QUIT", timeout=2)
+
+
+class TestLoginBackend:
+    @pytest.fixture
+    def answer(self):
+        """A web server that answers every request with one status."""
+        servers = []
+
+        def start(status):
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(status)
+                    self.end_headers()
+
+                def log_message(self, *_):
+                    pass
+
+            server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            servers.append(server)
+            return server.server_port
+
+        yield start
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+    def test_works(self, answer):
+        mf.probe_login_backend("127.0.0.1", answer(200), timeout=2)
+
+    def test_database_is_down(self, answer):
+        with pytest.raises(mf.FailoverError, match="error 501"):
+            mf.probe_login_backend("127.0.0.1", answer(501), timeout=2)
+
+    def test_a_mailcow_without_this_page_is_not_broken(self, answer):
+        mf.probe_login_backend("127.0.0.1", answer(404), timeout=2)
 
 
 class TestEscalation:

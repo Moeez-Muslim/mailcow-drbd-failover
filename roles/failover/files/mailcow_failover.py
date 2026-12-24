@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import enum
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -92,6 +93,8 @@ class Config:
         "redis-mailcow",
         "nginx-mailcow",
         "php-fpm-mailcow",
+        # Without its spam filter Postfix turns every message away for later.
+        "rspamd-mailcow",
     )
     peer_ssh_port: int = 22
     # All times are in seconds.
@@ -483,6 +486,32 @@ def probe_greeting(
         raise FailoverError(f"unexpected greeting on port {port}: {greeting.strip()[:60]!r}")
 
 
+def probe_port(address: str, port: int, timeout: float = 15) -> None:
+    try:
+        socket.create_connection((address, port), timeout=timeout).close()
+    except OSError as error:
+        raise FailoverError(f"no answer on port {port}: {error}") from None
+
+
+def probe_login_backend(address: str, port: int = 8081, timeout: float = 15) -> None:
+    """Fetch a page that needs nginx, PHP, MySQL and Redis, as every login does.
+
+    rspamd uses the same page all the time, and it leaves nothing in the logs that
+    looks like a failed login.
+    """
+    connection = http.client.HTTPConnection(address, port, timeout=timeout)
+    try:
+        connection.request("GET", "/aliasexp.php")
+        status = connection.getresponse().status
+    except (OSError, http.client.HTTPException) as error:
+        raise FailoverError(f"the login backend does not answer: {error}") from None
+    finally:
+        connection.close()
+    # If a later version drops the page we get a 404, which is not a fault.
+    if status >= 500:
+        raise FailoverError(f"the login backend answers with error {status}")
+
+
 def probe_disk(cfg: Config) -> None:
     """Write through to the replicated disk. Catches one that went read-only."""
     script = 'set -e; echo ok > "$1.new"; sync "$1.new"; mv "$1.new" "$1"'
@@ -501,19 +530,10 @@ def outside_reachable(cfg: Config) -> bool:
     try:
         run(
             [
-                "ping",
-                "-q",
-                "-c",
-                "3",
-                "-i",
-                "0.5",
-                "-W",
-                "2",
-                "-I",
-                cfg.vip_interface,
-                cfg.ping_address,
+                "ping", "-q", "-c", "3", "-i", "0.5", "-W", "2",
+                "-I", cfg.vip_interface, cfg.ping_address,
             ]
-        )
+        )  # fmt: skip
     except FailoverError:
         return False
     return True
@@ -534,15 +554,17 @@ def check_stack(cfg: Config, *, probe: bool) -> Health:
         probe_disk(cfg)
     except FailoverError as error:
         health.critical.append(f"replicated disk: {error}")
-    for service, port, expected, goodbye in (
-        ("postfix-mailcow", 25, "220", "QUIT"),
-        ("dovecot-mailcow", 143, "* OK", "a LOGOUT"),
-    ):
-        try:
-            address = container_address(containers[service]["id"])
-            probe_greeting(address, port, expected, goodbye)
-        except KeyError:
+    probes: tuple[tuple[str, Callable[[str], None]], ...] = (
+        ("postfix-mailcow", lambda address: probe_greeting(address, 25, "220", "QUIT")),
+        ("dovecot-mailcow", lambda address: probe_greeting(address, 143, "* OK", "a LOGOUT")),
+        ("rspamd-mailcow", lambda address: probe_port(address, 9900)),
+        ("nginx-mailcow", probe_login_backend),
+    )
+    for service, attempt in probes:
+        if service not in containers:
             continue
+        try:
+            attempt(container_address(containers[service]["id"]))
         except FailoverError as error:
             health.critical.append(f"{service}: {error}")
     return health
