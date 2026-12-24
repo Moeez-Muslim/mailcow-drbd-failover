@@ -15,7 +15,10 @@
       clear it yourself with: wipefs --all {{ drbd_disk }}
     quiet: true
 
+# If this replaces a broken disk, the device is running without one. Applying the
+# config again makes DRBD use the new disk and fill it from the other server.
 - name: Write DRBD metadata to the empty disk
   ansible.builtin.command: drbdadm create-md --max-peers=7 {{ drbd_resource }}
   when: drbd_disk_content.stdout | trim == ''
   changed_when: true
+  notify: Apply DRBD config
