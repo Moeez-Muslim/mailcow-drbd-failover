@@ -1,0 +1,57 @@
+---
+- name: Look for an existing Docker installation
+  ansible.builtin.command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
+  register: docker_existing
+  changed_when: false
+  failed_when: false
+
+- name: Install Docker from Docker's own repository
+  when: docker_existing.rc != 0
+  block:
+    - name: Install the packages needed to add a repository
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - python3-debian
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Add the Docker repository
+      ansible.builtin.deb822_repository:
+        name: docker
+        types: deb
+        uris: https://download.docker.com/linux/ubuntu
+        suites: "{{ ansible_facts['distribution_release'] }}"
+        components: stable
+        architectures: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
+        signed_by: https://download.docker.com/linux/ubuntu/gpg
+
+    - name: Install Docker Engine and the Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        update_cache: true
+
+# mailcow edits daemon.json by itself when IPv6 settings are missing, and then
+# restarts Docker. Writing the file here keeps both nodes the same and stops
+# that from happening in the middle of a takeover.
+- name: Configure the Docker daemon
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_daemon_base | combine(docker_daemon_extra, recursive=True) | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart docker
+
+- name: Apply the daemon settings now
+  ansible.builtin.meta: flush_handlers
+
+- name: Start Docker on boot
+  ansible.builtin.systemd_service:
+    name: docker.service
+    enabled: true
+    state: started

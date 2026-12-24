@@ -1,0 +1,7 @@
+---
+# Merged over the settings this role needs. Use it for registry mirrors,
+# proxies and similar.
+docker_daemon_extra: {}
+
+# mailcow wants IPv6 support in the daemon when the cluster has an IPv6 address.
+docker_ipv6: "{{ (mailcow_vip6 | default('', true)) | length > 0 }}"

@@ -1,0 +1,12 @@
+---
+# Without IPv6 in the daemon, Docker's userland proxy accepts IPv6 connections
+# and passes them to Postfix from an internal address that Postfix trusts. That
+# turns a host with a public IPv6 address into an open relay, so the proxy stays
+# off unless IPv6 is handled properly.
+docker_daemon_base:
+  ipv6: "{{ docker_ipv6 | bool }}"
+  userland-proxy: "{{ docker_ipv6 | bool }}"
+  log-driver: json-file
+  log-opts:
+    max-size: 10m
+    max-file: "5"
