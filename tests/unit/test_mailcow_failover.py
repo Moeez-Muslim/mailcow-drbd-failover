@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import http.server
 import ipaddress
 import json
@@ -59,6 +60,7 @@ def report(node, **changes):
         "kernel_problem": None,
         "takeover_problem": None,
         "outside": True,
+        "addresses": ["192.0.2.10/24"] if changes.get("stack") else [],
     } | changes
 
 
@@ -78,6 +80,10 @@ class TestConfig:
         assert cfg.volume_root == Path("/srv/mailcow/volumes")
         assert cfg.vip_addresses == ("192.0.2.10/24",)
         assert "postfix-mailcow" in cfg.critical_services
+
+    def test_addresses_are_written_the_way_ip_prints_them(self):
+        cfg = mf.Config.from_dict(SETTINGS | {"vip_addresses": ["2001:DB8:0:0::10/64"]})
+        assert cfg.vip_addresses == ("2001:db8::10/64",)
 
     def test_a_typo_is_not_ignored(self):
         with pytest.raises(mf.FailoverError, match="failover_atfer"):
@@ -325,6 +331,55 @@ def test_the_stack_is_never_started_twice_at_once(cfg, monkeypatch, tmp_path):
     assert most == 1
 
 
+class TestAddresses:
+    @pytest.fixture
+    def present(self, monkeypatch, tmp_path):
+        """The addresses of a pretend server, as pairs of interface and address."""
+        present = {("eth0", "10.0.0.11/24"), ("eth1", "10.1.0.11/24")}
+
+        def run(argv, **_):
+            if "show" in argv:
+                split = [(name, *cidr.split("/")) for name, cidr in present]
+                return json.dumps(
+                    [
+                        {"ifname": name, "addr_info": [{"local": ip, "prefixlen": int(prefix)}]}
+                        for name, ip, prefix in split
+                    ]
+                )
+            action, cidr, _, interface = argv[2:6]
+            change = present.add if action == "replace" else present.remove
+            change((interface, cidr))
+            return ""
+
+        monkeypatch.setattr(mf, "run", run)
+        monkeypatch.setattr(mf, "announce", lambda *_: None)
+        monkeypatch.setattr(mf, "RUN_DIR", tmp_path)
+        monkeypatch.setattr(mf, "ADDRESS_FILE", tmp_path / "addresses")
+        return present
+
+    def test_take_and_give_up(self, cfg, present):
+        own = set(present)
+        mf.take_addresses(cfg)
+        assert present == own | {("eth0", "192.0.2.10/24")}
+        mf.give_up_addresses(cfg)
+        assert present == own
+
+    @pytest.mark.parametrize("next_step", [mf.take_addresses, mf.give_up_addresses])
+    @pytest.mark.parametrize(
+        "change", [{"vip_addresses": ("192.0.2.20/24",)}, {"vip_interface": "eth1"}]
+    )
+    def test_nothing_stays_behind_after_a_change(self, cfg, present, change, next_step):
+        mf.take_addresses(cfg)
+        next_step(dataclasses.replace(cfg, **change))
+        assert ("eth0", "192.0.2.10/24") not in present
+
+    def test_giving_up_twice_is_fine(self, cfg, present):
+        own = set(present)
+        mf.give_up_addresses(cfg)
+        mf.give_up_addresses(cfg)
+        assert present == own
+
+
 class TestHoldingClients:
     model = {
         "services": {
@@ -561,6 +616,19 @@ class TestAssessment:
 
     def test_nothing_to_report(self, assess):
         assert assess(there=report("mail-b")) == []
+
+    def test_only_the_active_node_has_the_address(self, assess):
+        without = report("mail-a", stack=stack(), addresses=[])
+        found = assess(here=without, there=report("mail-b", addresses=["192.0.2.10/24"]))
+        assert [item.text for item in found] == [
+            "mail-a does not have the cluster address 192.0.2.10/24",
+            "mail-b is not active but has 192.0.2.10/24",
+        ]
+
+    def test_an_old_address_is_not_enough(self, assess):
+        here = report("mail-a", stack=stack(), addresses=["192.0.2.99/24"])
+        [found] = assess(here=here, there=report("mail-b"))
+        assert "does not have the cluster address" in found.text
 
     def test_the_standby_comes_to_the_same_verdict(self, assess):
         seen_from_standby = drbd(standby(role="Primary"), role="Secondary")

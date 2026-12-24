@@ -49,10 +49,11 @@ PEER_USER = "mailcow-failover"
 # What one node may ask of the other. The sudo rules list the same commands.
 PEER_VERBS = ("report", "images", "load-images", "drop-old-images")
 
-# Gone after a reboot, which is what we want for both of these.
+# Gone after a reboot, which is what we want for all of these.
 RUN_DIR = Path("/run/mailcow-failover")
 MAINTENANCE_FILE = RUN_DIR / "maintenance"
 STACK_FILE = RUN_DIR / "stack.json"
+ADDRESS_FILE = RUN_DIR / "addresses"
 
 # Node-local, survives reboots.
 DISPLACED_DIR = Path("/var/lib/mailcow-failover/displaced")
@@ -140,8 +141,10 @@ class Config:
         for name in ("vip_addresses", "critical_services"):
             if name in values:
                 values[name] = tuple(values[name])
-        for address in values["vip_addresses"]:
-            ipaddress.ip_interface(address)
+        # Written the way `ip` prints them.
+        values["vip_addresses"] = tuple(
+            str(ipaddress.ip_interface(address)) for address in values["vip_addresses"]
+        )
         return cls(**values)
 
     @property
@@ -844,8 +847,7 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
         preflight(cfg)
         load_hold_rules(cfg)
         hold_clients(cfg)
-    for cidr in cfg.vip_addresses:
-        add_address(cfg.vip_interface, cidr)
+    take_addresses(cfg)
     threading.Thread(target=keep_addresses, args=(cfg,), daemon=True).start()
     if running:
         log("continuing after a reload")
@@ -953,7 +955,7 @@ def cmd_teardown(cfg: Config, _args: argparse.Namespace) -> None:
                 break
         end_processes_using(cfg)
     finally:
-        remove_addresses(cfg)
+        give_up_addresses(cfg)
         drop_hold_rules()
 
 
@@ -1227,6 +1229,42 @@ def add_address(interface: str, cidr: str) -> None:
         announce(interface, cidr)
 
 
+def taken_addresses(cfg: Config) -> set[tuple[str, str]]:
+    """Cluster addresses on this node, as pairs of interface and address.
+
+    These may be others than in the config if somebody has just changed it. An
+    address that stays behind would be on both nodes after the next failover.
+    """
+    cidrs = set(cfg.vip_addresses)
+    with contextlib.suppress(OSError):
+        cidrs.update(ADDRESS_FILE.read_text().split())
+    ours = {str(ipaddress.ip_interface(cidr).ip) for cidr in cidrs}
+    return {
+        (link["ifname"], f"{item['local']}/{item['prefixlen']}")
+        for link in json.loads(run(["ip", "-json", "address", "show"], timeout=10))
+        for item in link.get("addr_info", [])
+        if item.get("local") in ours
+    }
+
+
+def drop_addresses(taken: Iterable[tuple[str, str]]) -> None:
+    for interface, cidr in taken:
+        run(["ip", "address", "del", cidr, "dev", interface], timeout=10)
+
+
+def take_addresses(cfg: Config) -> None:
+    drop_addresses(taken_addresses(cfg) - {(cfg.vip_interface, cidr) for cidr in cfg.vip_addresses})
+    RUN_DIR.mkdir(exist_ok=True)
+    ADDRESS_FILE.write_text("\n".join(cfg.vip_addresses) + "\n")
+    for cidr in cfg.vip_addresses:
+        add_address(cfg.vip_interface, cidr)
+
+
+def give_up_addresses(cfg: Config) -> None:
+    drop_addresses(taken_addresses(cfg))
+    ADDRESS_FILE.unlink(missing_ok=True)
+
+
 def keep_addresses(cfg: Config) -> None:
     """Put the addresses back if something takes them away, and announce them."""
     last_announce = time.monotonic()
@@ -1246,13 +1284,6 @@ def keep_addresses(cfg: Config) -> None:
                     announce(cfg.vip_interface, cidr)
         except Exception as error:
             log(f"while checking the cluster address: {error or repr(error)}", 4)
-
-
-def remove_addresses(cfg: Config) -> None:
-    present = present_addresses(cfg.vip_interface)
-    for cidr in cfg.vip_addresses:
-        if str(ipaddress.ip_interface(cidr).ip) in present:
-            run(["ip", "address", "del", cidr, "dev", cfg.vip_interface], timeout=10)
 
 
 # --- talking to the other mail server ---------------------------------------
@@ -1419,6 +1450,7 @@ def local_report(cfg: Config) -> dict[str, Any]:
         "kernel_problem": next_kernel_problem(),
         "takeover_problem": takeover_problem(cfg),
         "outside": outside_reachable(cfg),
+        "addresses": sorted(cidr for _, cidr in taken_addresses(cfg)),
     }
     with contextlib.suppress(OSError):
         report["drbd_module"] = Path("/sys/module/drbd/version").read_text().strip()
@@ -1501,6 +1533,10 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
             critical(f"mailcow is unhealthy: {'; '.join(stack.get('critical', []))}")
         elif state != "healthy" and not state.startswith("maintenance"):
             warning(f"mailcow is {state}")
+        for cidr in sorted(
+            set(cfg.vip_addresses) - set(active.get("addresses", cfg.vip_addresses))
+        ):
+            critical(f"{active['node']} does not have the cluster address {cidr}")
         for problem in stack.get("warnings", []):
             warning(problem)
         for volume in stack.get("unreplicated", []):
@@ -1528,6 +1564,8 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
     if here.get("takeover_problem"):
         critical(f"{here['node']}: {here['takeover_problem']}")
     for report in filter(None, (here, there)):
+        if report is not active and report.get("addresses"):
+            critical(f"{report['node']} is not active but has {', '.join(report['addresses'])}")
         if report.get("maintenance"):
             warning(f"maintenance on {report['node']}: {report['maintenance']}")
         if report.get("kernel_problem"):
