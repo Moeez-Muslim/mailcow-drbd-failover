@@ -351,6 +351,12 @@ def inspect_volume(name: str) -> dict[str, Any] | None:
     return volume
 
 
+def compose_model(cfg: Config) -> dict[str, Any]:
+    """docker-compose.yml with all settings and overrides applied."""
+    model: dict[str, Any] = json.loads(compose(cfg, "config", "--format", "json"))
+    return model
+
+
 def prepare_volumes(cfg: Config) -> None:
     """Make every mailcow volume a directory on the replicated disk.
 
@@ -358,7 +364,7 @@ def prepare_volumes(cfg: Config) -> None:
     would set. mailcow's own files and scripts then work unchanged, and a volume
     that a mailcow update adds is replicated from its first start.
     """
-    model = json.loads(compose(cfg, "config", "--format", "json"))
+    model = compose_model(cfg)
     for key, spec in model.get("volumes", {}).items():
         name = spec["name"]
         target = cfg.volume_root / key
@@ -820,6 +826,7 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
     running = bool(read_stack_state())
     if not running:
         preflight(cfg)
+        hold_clients(cfg)
     for cidr in cfg.vip_addresses:
         add_address(cfg.vip_interface, cidr)
     threading.Thread(target=keep_addresses, args=(cfg,), daemon=True).start()
@@ -837,6 +844,7 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
         start_stack(cfg)
         started = wait_until_healthy(cfg, begun + cfg.start_timeout)
         if started:
+            release_clients()
             report_health(cfg, check_stack(cfg, probe=False))
             took = time.monotonic() - begun
             notify(cfg, "active", f"mailcow is up on {os.uname().nodename} after {took:.0f}s")
@@ -915,6 +923,7 @@ def cmd_teardown(cfg: Config, _args: argparse.Namespace) -> None:
         end_processes_using(cfg)
     finally:
         remove_addresses(cfg)
+        release_clients()
 
 
 def stop_stack(cfg: Config) -> None:
@@ -1025,6 +1034,74 @@ def cmd_boot(cfg: Config, _args: argparse.Namespace) -> None:
     if os.path.ismount(cfg.mountpoint):
         raise FailoverError(f"{cfg.mountpoint} is mounted, not touching any containers")
     remove_containers(cfg)
+
+
+# --- letting clients wait until mailcow is ready ----------------------------
+
+HOLD_TABLE = "mailcow-failover"
+HOLD_SECONDS = 60
+
+
+def client_ports(model: dict[str, Any]) -> list[str]:
+    """The ports mailcow publishes to the outside, as set in mailcow.conf."""
+    return sorted(
+        {
+            str(port["published"])
+            for service in model["services"].values()
+            for port in service.get("ports") or []
+            if port.get("published") and not (port.get("host_ip") or "").startswith("127.")
+        }
+    )
+
+
+def hold_rules(cfg: Config, ports: Sequence[str]) -> str:
+    """Firewall rules that drop requests for new connections, for a short time."""
+    sets, rules = [], []
+    for cidr in cfg.vip_addresses:
+        address = ipaddress.ip_interface(cidr).ip
+        family = "ip" if address.version == 4 else "ip6"
+        sets.append(
+            f"set held{address.version} {{ type ipv{address.version}_addr; flags timeout; "
+            f"elements = {{ {address} timeout {HOLD_SECONDS}s }}; }}"
+        )
+        rules.append(
+            f'iifname "{cfg.vip_interface}" {family} daddr @held{address.version} '
+            f"tcp dport {{ {', '.join(ports)} }} tcp flags & (syn | ack) == syn drop"
+        )
+    chain = "type filter hook prerouting priority raw; policy accept;"
+    return "\n".join(
+        [
+            f"table inet {HOLD_TABLE} {{",
+            *sets,
+            f"chain prerouting {{ {chain}",
+            *rules,
+            "}",
+            "}",
+        ]
+    )
+
+
+def hold_clients(cfg: Config) -> None:
+    """Make new clients wait instead of letting them in too early.
+
+    Dovecot answers seconds before it can check a password. Clients that connect
+    in between are told that their login failed. Many then ask the user for a new
+    password, and Dovecot slows down everyone who shares their address. When a
+    request for a connection is dropped instead, the client's system repeats it
+    by itself a moment later.
+
+    The rules expire, so nothing that goes wrong here can keep the ports closed.
+    """
+    try:
+        release_clients()
+        run(["nft", hold_rules(cfg, client_ports(compose_model(cfg)))])
+    except (FailoverError, ValueError) as error:
+        log(f"clients may connect before mailcow is ready: {error}", 4)
+
+
+def release_clients() -> None:
+    # Adding the table first makes deleting it work whether it existed or not.
+    run(["nft", f"add table inet {HOLD_TABLE}; delete table inet {HOLD_TABLE}"])
 
 
 # --- the cluster's IP address -----------------------------------------------
@@ -1539,9 +1616,11 @@ def cmd_update(cfg: Config, args: argparse.Namespace) -> None:
         script = ["./update.sh", "--skip-start", *args.arguments]
         done = subprocess.run(script, cwd=cfg.project_dir, env=env, check=False)
         print("starting mailcow", flush=True)
+        hold_clients(cfg)
         start_stack(cfg)
         if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):
             raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
+        release_clients()
     if done.returncode != 0:
         raise FailoverError(
             f"update.sh ended with exit code {done.returncode}, mailcow is running again"

@@ -268,6 +268,27 @@ class TestLoginBackend:
         mf.probe_login_backend("127.0.0.1", answer(404), timeout=2)
 
 
+class TestHoldingClients:
+    model = {
+        "services": {
+            "postfix-mailcow": {"ports": [{"published": "25"}, {"published": "587"}]},
+            "mysql-mailcow": {"ports": [{"published": "13306", "host_ip": "127.0.0.1"}]},
+            "redis-mailcow": {"ports": None},
+            "unbound-mailcow": {},
+        }
+    }
+
+    def test_only_ports_that_are_open_to_the_outside(self):
+        assert mf.client_ports(self.model) == ["25", "587"]
+
+    def test_rules_expire(self):
+        both = SETTINGS | {"vip_addresses": ["192.0.2.10/24", "2001:db8::10/64"]}
+        rules = mf.hold_rules(mf.Config.from_dict(both), ["25", "587"])
+        assert "192.0.2.10 timeout 60s" in rules
+        assert "2001:db8::10 timeout 60s" in rules
+        assert rules.count("tcp dport { 25, 587 } tcp flags & (syn | ack) == syn drop") == 2
+
+
 class TestEscalation:
     """Checks run every 10 seconds, repairs after 30 and failovers after 120."""
 

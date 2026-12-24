@@ -1,4 +1,11 @@
 ---
+- name: Install what the failover tool uses
+  ansible.builtin.apt:
+    name:
+      - iproute2
+      - iputils-ping
+      - nftables
+
 - name: Install the failover tool
   ansible.builtin.copy:
     src: mailcow_failover.py
