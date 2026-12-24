@@ -1,0 +1,30 @@
+---
+# One virtual machine of the lab, see lab.sh.
+minimumLimaVersion: 2.0.0
+base: template:ubuntu-24.04
+memory: 3GiB
+cpus: 3
+disk: 30GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+networks:
+  - lima: user-v2
+param:
+  address: ""
+provision:
+  # The addresses in the inventory have to stay the same, so do not rely on DHCP.
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      cat > /etc/netplan/60-lab.yaml <<YAML
+      network:
+        version: 2
+        ethernets:
+          eth0:
+            addresses: ["{{.Param.address}}/24"]
+      YAML
+      chmod 600 /etc/netplan/60-lab.yaml
+      netplan apply
