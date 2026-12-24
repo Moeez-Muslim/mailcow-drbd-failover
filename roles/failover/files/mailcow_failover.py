@@ -826,6 +826,7 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
     running = bool(read_stack_state())
     if not running:
         preflight(cfg)
+        load_hold_rules(cfg)
         hold_clients(cfg)
     for cidr in cfg.vip_addresses:
         add_address(cfg.vip_interface, cidr)
@@ -910,6 +911,7 @@ def cmd_teardown(cfg: Config, _args: argparse.Namespace) -> None:
     """
     STACK_FILE.unlink(missing_ok=True)
     try:
+        hold_clients(cfg)
         for description, attempt in (
             ("stopping mailcow", stop_stack),
             ("removing the containers by force", remove_containers),
@@ -925,7 +927,7 @@ def cmd_teardown(cfg: Config, _args: argparse.Namespace) -> None:
         end_processes_using(cfg)
     finally:
         remove_addresses(cfg)
-        release_clients()
+        drop_hold_rules()
 
 
 def stop_stack(cfg: Config) -> None:
@@ -934,9 +936,14 @@ def stop_stack(cfg: Config) -> None:
     A few of them ignore the request to stop until Docker kills them, which takes
     up to 30 seconds and would make up most of a switchover.
     """
+    containers = list_containers(cfg)
+    if containers:
+        # New clients are held back by now. Let logins that are under way finish,
+        # the containers that check passwords are among the first to stop.
+        time.sleep(1)
     stateless = [
         container["id"]
-        for service, container in list_containers(cfg).items()
+        for service, container in containers.items()
         if service not in STATEFUL_SERVICES
     ]
     if stateless:
@@ -1068,9 +1075,21 @@ def drop_dead_locks(mail: Path, started: float) -> None:
                     log(f"deleted a lock from before the failover: {lock}")
 
 
-# --- letting clients wait until mailcow is ready ----------------------------
+# --- letting clients wait while mailcow starts or stops ---------------------
+#
+# Dovecot and Postfix answer before they can check a password, and for a moment
+# after they no longer can. Clients that connect in between are told that their
+# login failed. Many then ask the user for a new password, and Dovecot slows down
+# everyone who shares their address.
+#
+# When a request for a connection is dropped instead, the client's system repeats
+# it by itself a moment later. By then this node is ready, or the other one has
+# the address. Connections that exist already are not affected.
+#
+# The addresses in the rule expire, so nothing that goes wrong here can keep the
+# ports closed for long.
 
-HOLD_TABLE = "mailcow-failover"
+HOLD_TABLE = "inet mailcow-failover"
 HOLD_SECONDS = 60
 
 
@@ -1087,53 +1106,47 @@ def client_ports(model: dict[str, Any]) -> list[str]:
 
 
 def hold_rules(cfg: Config, ports: Sequence[str]) -> str:
-    """Firewall rules that drop requests for new connections, for a short time."""
-    sets, rules = [], []
-    for cidr in cfg.vip_addresses:
-        address = ipaddress.ip_interface(cidr).ip
-        family = "ip" if address.version == 4 else "ip6"
-        sets.append(
-            f"set held{address.version} {{ type ipv{address.version}_addr; flags timeout; "
-            f"elements = {{ {address} timeout {HOLD_SECONDS}s }}; }}"
-        )
-        rules.append(
-            f'iifname "{cfg.vip_interface}" {family} daddr @held{address.version} '
-            f"tcp dport {{ {', '.join(ports)} }} tcp flags & (syn | ack) == syn drop"
-        )
-    chain = "type filter hook prerouting priority raw; policy accept;"
-    return "\n".join(
-        [
-            f"table inet {HOLD_TABLE} {{",
-            *sets,
-            f"chain prerouting {{ {chain}",
-            *rules,
-            "}",
+    """Rules that drop requests for new connections to the addresses in a set."""
+    lines = [f"table {HOLD_TABLE} {{"]
+    for version, family in (4, "ip"), (6, "ip6"):
+        lines += [
+            f"set held{version} {{ type ipv{version}_addr; flags timeout; }}",
+            f"chain hold{version} {{",
+            "type filter hook prerouting priority raw; policy accept;",
+            f'iifname "{cfg.vip_interface}" {family} daddr @held{version} '
+            f"tcp dport {{ {', '.join(ports)} }} tcp flags & (syn | ack) == syn drop",
             "}",
         ]
-    )
+    return "\n".join([*lines, "}"])
+
+
+def load_hold_rules(cfg: Config) -> None:
+    """Load the rules for the ports that mailcow uses now. They hold nobody yet."""
+    try:
+        drop_hold_rules()
+        run(["nft", hold_rules(cfg, client_ports(compose_model(cfg)))])
+    except FailoverError as error:
+        log(f"cannot make clients wait while mailcow is not ready: {error}", 4)
+
+
+def drop_hold_rules() -> None:
+    # Adding the table first makes deleting it work whether it existed or not.
+    with contextlib.suppress(FailoverError):
+        run(["nft", f"add table {HOLD_TABLE}; delete table {HOLD_TABLE}"])
 
 
 def hold_clients(cfg: Config) -> None:
-    """Make new clients wait instead of letting them in too early.
-
-    Dovecot answers seconds before it can check a password. Clients that connect
-    in between are told that their login failed. Many then ask the user for a new
-    password, and Dovecot slows down everyone who shares their address. When a
-    request for a connection is dropped instead, the client's system repeats it
-    by itself a moment later.
-
-    The rules expire, so nothing that goes wrong here can keep the ports closed.
-    """
-    try:
+    with contextlib.suppress(FailoverError):
         release_clients()
-        run(["nft", hold_rules(cfg, client_ports(compose_model(cfg)))])
-    except (FailoverError, ValueError) as error:
-        log(f"clients may connect before mailcow is ready: {error}", 4)
+        for cidr in cfg.vip_addresses:
+            address = ipaddress.ip_interface(cidr).ip
+            held = f"held{address.version} {{ {address} timeout {HOLD_SECONDS}s }}"
+            run(["nft", f"add element {HOLD_TABLE} {held}"])
 
 
 def release_clients() -> None:
-    # Adding the table first makes deleting it work whether it existed or not.
-    run(["nft", f"add table inet {HOLD_TABLE}; delete table inet {HOLD_TABLE}"])
+    with contextlib.suppress(FailoverError):
+        run(["nft", f"flush set {HOLD_TABLE} held4; flush set {HOLD_TABLE} held6"])
 
 
 # --- the cluster's IP address -----------------------------------------------
@@ -1648,6 +1661,7 @@ def cmd_update(cfg: Config, args: argparse.Namespace) -> None:
         script = ["./update.sh", "--skip-start", *args.arguments]
         done = subprocess.run(script, cwd=cfg.project_dir, env=env, check=False)
         print("starting mailcow", flush=True)
+        load_hold_rules(cfg)
         hold_clients(cfg)
         start_stack(cfg)
         if not wait_until_healthy(cfg, time.monotonic() + cfg.start_timeout):

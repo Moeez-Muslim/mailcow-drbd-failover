@@ -1,3 +1,4 @@
+import contextlib
 import http.server
 import ipaddress
 import json
@@ -206,7 +207,8 @@ class TestGreeting:
         def serve(greeting):
             def answer():
                 connection, _ = listener.accept()
-                with connection:
+                # The client may hang up first.
+                with connection, contextlib.suppress(OSError):
                     connection.sendall(greeting)
                     connection.recv(64)
 
@@ -315,12 +317,20 @@ class TestHoldingClients:
     def test_only_ports_that_are_open_to_the_outside(self):
         assert mf.client_ports(self.model) == ["25", "587"]
 
-    def test_rules_expire(self):
+    def test_rules_name_every_port_for_both_kinds_of_address(self, cfg):
+        rules = mf.hold_rules(cfg, ["25", "587"])
+        assert 'iifname "eth0" ip daddr @held4 tcp dport { 25, 587 }' in rules
+        assert 'iifname "eth0" ip6 daddr @held6 tcp dport { 25, 587 }' in rules
+
+    def test_addresses_expire(self, monkeypatch):
+        commands = []
+        monkeypatch.setattr(mf, "run", lambda argv, **_: commands.append(argv[-1]))
         both = SETTINGS | {"vip_addresses": ["192.0.2.10/24", "2001:db8::10/64"]}
-        rules = mf.hold_rules(mf.Config.from_dict(both), ["25", "587"])
-        assert "192.0.2.10 timeout 60s" in rules
-        assert "2001:db8::10 timeout 60s" in rules
-        assert rules.count("tcp dport { 25, 587 } tcp flags & (syn | ack) == syn drop") == 2
+        mf.hold_clients(mf.Config.from_dict(both))
+        assert commands[-2:] == [
+            "add element inet mailcow-failover held4 { 192.0.2.10 timeout 60s }",
+            "add element inet mailcow-failover held6 { 2001:db8::10 timeout 60s }",
+        ]
 
 
 class TestEscalation:
