@@ -673,6 +673,21 @@ class TestAssessment:
             "mail-b is not active but has 192.0.2.10/24",
         ]
 
+    def test_a_takeover_is_not_a_missing_address(self, assess):
+        [found] = assess(here=report("mail-a", stack={}, addresses=[]), there=report("mail-b"))
+        assert found.text == "mailcow is starting or stopping"
+
+    def test_looks_again_if_mailcow_moves_meanwhile(self, cfg, monkeypatch):
+        before = drbd()
+        after = drbd(standby(role="Primary"), role="Secondary")
+        states = iter([before, after, after, after])
+        monkeypatch.setattr(mf.Drbd, "read", lambda _: next(states))
+        monkeypatch.setattr(mf, "local_report", lambda _: report("mail-a"))
+        monkeypatch.setattr(mf, "ask_peer", lambda *_: report("mail-b", stack=stack()))
+        view = mf.gather(cfg)
+        assert view.drbd == after
+        assert mf.assess(cfg, view) == []
+
     def test_an_old_address_is_not_enough(self, assess):
         here = report("mail-a", stack=stack(), addresses=["192.0.2.99/24"])
         [found] = assess(here=here, there=report("mail-b"))
@@ -682,6 +697,17 @@ class TestAssessment:
         seen_from_standby = drbd(standby(role="Primary"), role="Secondary")
         active = report("mail-b", stack=stack())
         assert assess(seen_from_standby, here=report("mail-a"), there=active) == []
+
+    def test_progress_only_while_a_disk_is_being_filled(self, assess):
+        def disk_problems(**changes):
+            here = drbd(standby(**changes.pop("there", {})), **changes)
+            return [item.text for item in assess(here, there=report("mail-b"))]
+
+        assert disk_problems(there={"disk": "Diskless"}) == ["the disk on mail-b is Diskless"]
+        assert disk_problems(disk="Diskless") == ["the disk on mail-a is Diskless"]
+        assert disk_problems(disk="Inconsistent", there={"synced": 40.0}) == [
+            "the disk on mail-a is Inconsistent (40.0% in sync)"
+        ]
 
     def test_no_active_node(self, assess):
         found = assess(drbd(role="Secondary"), here=report("mail-a"), there=report("mail-b"))

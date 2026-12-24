@@ -309,6 +309,10 @@ class Drbd:
     def active(self) -> bool:
         return self.role == "Primary"
 
+    @property
+    def roles(self) -> tuple[str, ...]:
+        return (self.role, *(peer.role for peer in self.peers))
+
     def peer(self, name: str) -> Peer | None:
         return next((peer for peer in self.peers if peer.name == name), None)
 
@@ -1507,6 +1511,15 @@ class Finding:
 
 
 def gather(cfg: Config) -> Overview:
+    """Look at both mail servers, and again if mailcow has moved in the meantime."""
+    for _ in range(3):
+        view = look_around(cfg)
+        if Drbd.read(cfg).roles == view.drbd.roles:
+            break
+    return view
+
+
+def look_around(cfg: Config) -> Overview:
     drbd = Drbd.read(cfg)
     here = local_report(cfg)
     try:
@@ -1535,7 +1548,7 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
     if not drbd.quorum:
         critical(f"{here['node']} has lost quorum")
     if drbd.disk != "UpToDate":
-        critical(f"the disk on {here['node']} is {drbd.disk}")
+        critical(f"the disk on {here['node']} is {describe_disk(drbd.disk, peer)}")
     if peer is None or not peer.connected:
         critical(
             f"{cfg.peer_name} is not connected, there is no second copy of new mail",
@@ -1543,7 +1556,7 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
         )
     elif peer.disk != "UpToDate":
         critical(
-            f"the disk on {cfg.peer_name} is {peer.disk} ({peer.synced:.1f}% in sync)",
+            f"the disk on {cfg.peer_name} is {describe_disk(peer.disk, peer)}",
             blocks_move=True,
         )
     for other in drbd.peers:
@@ -1555,14 +1568,14 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
         critical("no node is active, mail is down")
     elif active is not None:
         stack = active.get("stack") or {}
-        state = stack.get("state", "unknown")
+        state = stack.get("state", "starting or stopping")
         if state == "unhealthy":
             critical(f"mailcow is unhealthy: {'; '.join(stack.get('critical', []))}")
         elif state != "healthy" and not state.startswith("maintenance"):
             warning(f"mailcow is {state}")
-        for cidr in sorted(
-            set(cfg.vip_addresses) - set(active.get("addresses", cfg.vip_addresses))
-        ):
+        # Without a state, mailcow has not got that far yet or has just let go.
+        present = active.get("addresses", ()) if stack else cfg.vip_addresses
+        for cidr in sorted(set(cfg.vip_addresses) - set(present)):
             critical(f"{active['node']} does not have the cluster address {cidr}")
         for problem in stack.get("warnings", []):
             warning(problem)
@@ -1656,6 +1669,11 @@ def render_status(cfg: Config, view: Overview, findings: Sequence[Finding]) -> s
     else:
         lines.append("ok  mail is running and a failover would work")
     return "\n".join(lines)
+
+
+def describe_disk(state: str, peer: Peer | None) -> str:
+    """The state of either disk, with the progress if it is being filled."""
+    return f"{state} ({peer.synced:.1f}% in sync)" if peer and state == "Inconsistent" else state
 
 
 def describe_stack(report: dict[str, Any] | None) -> str:
