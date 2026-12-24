@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  role_name: preflight
+  author: Moeez Muslim
+  description: Checks the inventory and the servers before anything is changed
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

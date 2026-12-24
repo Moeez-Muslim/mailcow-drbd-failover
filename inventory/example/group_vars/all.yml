@@ -1,0 +1,18 @@
+---
+# The name mail clients and other mail servers use. It points to mailcow_vip.
+mailcow_hostname: mail.example.org
+mailcow_timezone: Etc/UTC
+
+# The address that moves between the mail servers, with its prefix length.
+mailcow_vip: 192.0.2.10/24
+mailcow_vip_interface: eth0
+
+# Optional IPv6 address that moves along with it.
+# mailcow_vip6: 2001:db8::10/64
+
+# Any option from mailcow.conf.
+# mailcow_conf:
+#   SKIP_CLAMD: "y"
+
+# Called when mail moves to the other server or breaks. See docs/operations.md.
+# failover_notify_command: /usr/local/bin/notify-me

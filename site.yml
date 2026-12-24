@@ -1,0 +1,23 @@
+---
+- name: Check the inventory and the servers
+  hosts: mail_nodes:witness
+  become: true
+  any_errors_fatal: true
+  roles:
+    - preflight
+
+- name: Replicate a disk between the mail servers
+  hosts: mail_nodes:witness
+  become: true
+  any_errors_fatal: true
+  roles:
+    - drbd
+
+- name: Install mailcow on it and set up failover
+  hosts: mail_nodes
+  become: true
+  any_errors_fatal: true
+  roles:
+    - docker
+    - mailcow
+    - failover

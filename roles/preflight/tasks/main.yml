@@ -1,0 +1,102 @@
+---
+- name: Check the inventory
+  run_once: true
+  ansible.builtin.assert:
+    that: "{{ item.that }}"
+    fail_msg: "{{ item.message }}"
+    quiet: true
+  loop:
+    - that: groups['mail_nodes'] | default([]) | length == 2
+      message: The group mail_nodes needs exactly two servers.
+    - that: groups['witness'] | default([]) | length == 1
+      message: >-
+        The group witness needs exactly one server. Without a third vote, two
+        servers cannot tell a dead partner from a broken network cable.
+    - that: ansible_play_hosts_all | length == ansible_play_hosts | length and ansible_play_hosts | length == 3
+      message: All three servers have to be reachable. Do not use --limit.
+    - that: >-
+        ansible_play_hosts | map('extract', hostvars, 'drbd_node_id') | select('defined') | unique | length == 3
+      message: Every server needs its own drbd_node_id. Never change it later, it is stored on the disks.
+    - that: ansible_play_hosts | map('extract', hostvars, ['ansible_facts', 'nodename']) | unique | length == 3
+      message: The three servers need different host names.
+    - that: mailcow_hostname is defined and mailcow_hostname.split('.') | length >= 3
+      message: Set mailcow_hostname to the full name of the mail server, such as mail.example.org.
+    - that: mailcow_vip is defined and mailcow_vip is search('^[0-9.]+/[0-9]+$')
+      message: Set mailcow_vip to the shared address with its prefix length, such as 192.0.2.10/24.
+    - that: mailcow_vip_interface is defined
+      message: Set mailcow_vip_interface to the network interface that carries mailcow_vip.
+  loop_control:
+    label: "{{ item.message }}"
+
+- name: Check the operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] is version('24.04', '>=')
+    fail_msg: >-
+      {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+      Ubuntu 24.04 or later is needed.
+    quiet: true
+
+- name: Check that the server has its own kernel
+  ansible.builtin.assert:
+    that: >-
+      ansible_facts['virtualization_role'] | default('') != 'guest' or
+      ansible_facts['virtualization_type'] | default('') not in ['container', 'docker', 'lxc', 'openvz', 'podman']
+    fail_msg: >-
+      {{ inventory_hostname }} is a container. DRBD is a kernel module, so this has to be
+      a virtual machine or a physical server.
+    quiet: true
+
+- name: Check the settings of the mail servers
+  when: inventory_hostname in groups['mail_nodes']
+  block:
+    - name: Look at the disk
+      ansible.builtin.stat:
+        path: "{{ drbd_disk | default('/nonexistent') }}"
+      register: preflight_disk
+
+    - name: Check that the disk exists
+      ansible.builtin.assert:
+        that: preflight_disk.stat.exists and preflight_disk.stat.isblk
+        fail_msg: >-
+          drbd_disk on {{ inventory_hostname }} is "{{ drbd_disk | default('not set') }}",
+          which is not a block device.
+        quiet: true
+
+    - name: Check that the interface exists
+      ansible.builtin.assert:
+        that: mailcow_vip_interface in ansible_facts['interfaces']
+        fail_msg: >-
+          {{ inventory_hostname }} has no interface {{ mailcow_vip_interface }}. It has
+          {{ ansible_facts['interfaces'] | sort | join(', ') }}.
+        quiet: true
+
+    - name: Look for other programs on the ports mailcow needs
+      ansible.builtin.shell: |
+        set -o pipefail
+        ss --no-header --listening --tcp --numeric --processes |
+          awk '{ port = $4; sub(/.*:/, "", port); print port, $6 }' |
+          grep --extended-regexp '^(25|80|110|143|443|465|587|993|995|4190) ' |
+          grep --invert-match --extended-regexp '"(dockerd|docker-proxy)"' | sort --unique
+      args:
+        executable: /bin/bash
+      register: preflight_ports
+      changed_when: false
+      failed_when: preflight_ports.rc > 1
+
+    - name: Check that the ports are free
+      ansible.builtin.assert:
+        that: preflight_ports.stdout == ''
+        fail_msg: >-
+          Something else on {{ inventory_hostname }} already uses ports that mailcow
+          needs: {{ preflight_ports.stdout_lines | join(', ') }}
+        quiet: true
+
+    - name: Check that both servers run the same release
+      ansible.builtin.assert:
+        that: >-
+          groups['mail_nodes'] | map('extract', hostvars, ['ansible_facts', 'distribution_version'])
+          | unique | length == 1
+        fail_msg: Both mail servers need the same Ubuntu release and the same Docker version.
+        quiet: true
