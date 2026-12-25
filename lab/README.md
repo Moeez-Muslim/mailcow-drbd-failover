@@ -44,7 +44,7 @@ limactl shell --workdir / mailcow-b sudo watch mailcow-failover status
 They send and read mail without pause while they cut the power, unplug the
 network and so on. In the end they compare what the server accepted with what is
 in the mailbox. Each test waits until the cluster has healed, so all of them
-together take about 25 minutes.
+together take about 15 minutes.
 
 ```sh
 pip install -r requirements-dev.txt
