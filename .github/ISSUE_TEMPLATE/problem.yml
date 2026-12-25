@@ -1,0 +1,31 @@
+---
+name: Something does not work
+description: A failover that went wrong, an installation that stops, a wrong message
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Status of both mail servers
+      description: >-
+        The output of `mailcow-failover status --json` on each of them. Replace addresses
+        and names that you do not want to publish, here and in the log.
+      render: json
+  - type: textarea
+    id: log
+    attributes:
+      label: Log of both mail servers
+      description: >-
+        `journalctl -u mailcow-failover -u drbd-reactor --since "10 minutes ago"`, or the
+        output of `ansible-playbook` if the installation stops.
+      render: text
+  - type: input
+    id: where
+    attributes:
+      label: Where do the servers run?
+      placeholder: Own hardware, Proxmox, VMware, a hosting provider …
