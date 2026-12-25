@@ -5,6 +5,7 @@ that no accepted message got lost, and that the cluster has healed.
 """
 
 import shlex
+import time
 
 import pytest
 
@@ -272,6 +273,27 @@ def test_taken_port(cluster):
         assert cluster.active() is active
     finally:
         cluster.other(active).run("systemctl stop e2e-port")
+
+
+def test_interrupted_answer(cluster):
+    """A server that dies while it answers the other one does not hold up the check."""
+    cluster.wait_until_redundant()
+    active = cluster.active()
+    standby = cluster.other(active)
+    active.run(
+        f"""
+        nft 'add table ip e2e; add chain ip e2e out {{ type filter hook output priority 0; }}'
+        systemd-run --collect bash -c '
+            until pgrep --full "mailcow-failover [p]eer report"; do sleep 0.02; done
+            nft add rule ip e2e out ip daddr {standby.vars["drbd_address"]} tcp sport 22 drop'
+        """
+    )
+    try:
+        begun = time.monotonic()
+        assert "over SSH" in standby.run("mailcow-failover check", check=False)
+        assert time.monotonic() - begun < 20
+    finally:
+        active.run("nft delete table ip e2e")
 
 
 @pytest.mark.parametrize("address", ["192.0.2.10/24", "2001:db8::10/64"])

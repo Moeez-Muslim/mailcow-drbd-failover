@@ -1341,11 +1341,13 @@ def keep_addresses(cfg: Config) -> None:
 # --- talking to the other mail server ---------------------------------------
 
 
-def ssh_command(cfg: Config, verb: str) -> list[str]:
+def ssh_command(cfg: Config, verb: str, keepalive: int = 15) -> list[str]:
+    """A node that falls silent is given up after three times `keepalive` seconds."""
     return [
         "ssh", "-F", "none", "-i", str(SSH_KEY), "-p", str(cfg.peer_ssh_port),
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=5",
+        "-o", f"ServerAliveInterval={keepalive}",
         "-o", "IdentitiesOnly=yes",
         "-o", "StrictHostKeyChecking=yes",
         "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
@@ -1355,7 +1357,7 @@ def ssh_command(cfg: Config, verb: str) -> list[str]:
 
 
 def ask_peer(cfg: Config, verb: str) -> dict[str, Any]:
-    answer: dict[str, Any] = json.loads(run(ssh_command(cfg, verb), timeout=30))
+    answer: dict[str, Any] = json.loads(run(ssh_command(cfg, verb, keepalive=2), timeout=30))
     return answer
 
 
