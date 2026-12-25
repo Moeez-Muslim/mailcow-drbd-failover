@@ -1805,6 +1805,9 @@ def describe_stack(report: dict[str, Any] | None, role: str) -> str:
 
 def describe_age(seconds: float) -> str:
     minutes = int(seconds / 60)
+    if minutes < 2:
+        # Never negative, although the clocks of two servers are not exactly the same.
+        return f"{max(seconds, 0):.0f} s"
     if minutes < 120:
         return f"{minutes} min"
     if minutes < 48 * 60:

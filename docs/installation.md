@@ -79,7 +79,7 @@ after changing a setting or when a download has failed.
 At the end it shows the state of the cluster:
 
 ```text
-mail-a        active       UpToDate      mailcow healthy for 0 min
+mail-a        active       UpToDate      mailcow healthy for 12 s
 mail-b        standby      Inconsistent  12.4% in sync
 mail-witness  tie-breaker  -             connected
 

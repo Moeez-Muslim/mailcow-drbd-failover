@@ -1004,6 +1004,22 @@ def test_status_table(cfg):
     assert lines[-1].startswith("ok")
 
 
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (-0.7, "0 s"),
+        (42.3, "42 s"),
+        (119, "119 s"),
+        (120, "2 min"),
+        (7199, "119 min"),
+        (7200, "2 h"),
+        (3 * 86400, "3 d"),
+    ],
+)
+def test_age_in_the_status_table(seconds, words):
+    assert mf.describe_age(seconds) == words
+
+
 def test_status_does_not_call_an_idle_active_node_ready(cfg):
     view = mf.Overview(drbd(), report("mail-a"), report("mail-b"))
     lines = mf.render_status(cfg, view, []).splitlines()
