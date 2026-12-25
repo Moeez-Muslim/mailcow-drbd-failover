@@ -43,7 +43,11 @@ def step(name):
 
 
 class Worker(threading.Thread):
-    """Repeats one action and remembers when it worked and when it did not."""
+    """Repeats one action and remembers when it worked and when it did not.
+
+    The action says itself when it had worked. It still has to end the connection,
+    and that can hang for many seconds when the server has just died.
+    """
 
     def __init__(self, action, stop, interval, delay=0.0):
         super().__init__(daemon=True)
@@ -57,10 +61,11 @@ class Worker(threading.Thread):
         self.stop.wait(self.delay)
         while not self.stop.is_set():
             try:
-                value, error = self.action(), None
+                value, moment = self.action()
+                error = None
             except StepError as problem:
-                value, error = None, str(problem)
-            self.attempts.append({"ended": time.monotonic(), "value": value, "error": error})
+                value, moment, error = None, time.monotonic(), str(problem)
+            self.attempts.append({"moment": moment, "value": value, "error": error})
             self.stop.wait(self.interval)
 
 
@@ -79,11 +84,12 @@ def send_one(options, run):
             client.login(options.user, options.password)
         with step("send"):
             client.sendmail(options.user, [options.user], text)
+        accepted = time.monotonic()
     finally:
         # What happens to the goodbye does not change what was accepted.
         with contextlib.suppress(OSError, smtplib.SMTPException):
             client.quit()
-    return number
+    return number, accepted
 
 
 @contextlib.contextmanager
@@ -104,7 +110,7 @@ def mailbox(options):
 
 def log_in(options):
     with mailbox(options):
-        return "ok"
+        return "ok", time.monotonic()
 
 
 def delivered(options, run):
@@ -121,7 +127,7 @@ def delivered(options, run):
 def successes(workers):
     """When something worked, whichever connection it was."""
     return sorted(
-        attempt["ended"]
+        attempt["moment"]
         for worker in workers
         for attempt in list(worker.attempts)
         if attempt["error"] is None
