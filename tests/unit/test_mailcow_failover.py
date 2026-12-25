@@ -347,6 +347,41 @@ def test_a_message_cannot_become_part_of_the_command(cfg, monkeypatch):
     assert "--expand-environment=no" in argv
 
 
+class TestMoving:
+    def test_only_drbd_reactor_starts_mailcow_again(self, cfg, monkeypatch):
+        """`evict` would do it too if nobody takes over, but without cleaning up a failure."""
+        calls = []
+        monkeypatch.setattr(mf, "run", lambda argv, **_: calls.append(argv))
+        mf.evict(cfg, wait=True)
+        [argv] = calls
+        command = argv.index("drbd-reactorctl")
+        assert "--keep-masked" in argv[command:]
+        unblock = "systemctl unmask --runtime drbd-services@mailcow.target"
+        assert f"--property=ExecStopPost={unblock}" in argv[:command]
+
+    @pytest.fixture
+    def switch_over(self, cfg, monkeypatch):
+        def run(peer, answers):
+            answers = iter(answers)
+            monkeypatch.setattr(mf, "require_active", lambda _: None)
+            monkeypatch.setattr(mf, "evict", lambda *_, **__: None)
+            monkeypatch.setattr(mf, "ask_peer", lambda *_: next(answers))
+            monkeypatch.setattr(mf.Drbd, "read", lambda _: drbd(peer, role="Secondary"))
+            monkeypatch.setattr(time, "sleep", lambda _: None)
+            mf.cmd_switchover(cfg, mf.parse_args(["switchover", "--force"]))
+
+        return run
+
+    def test_waits_until_the_other_node_is_healthy(self, switch_over, capsys):
+        starting = report("mail-b", stack=stack(state="starting"))
+        switch_over(standby(role="Primary"), [starting, starting, report("mail-b", stack=stack())])
+        assert "mailcow is up on mail-b" in capsys.readouterr().out
+
+    def test_does_not_wait_for_a_node_that_let_go_again(self, switch_over):
+        with pytest.raises(mf.FailoverError, match="mail-b could not take over"):
+            switch_over(standby(role="Secondary"), [report("mail-b")])
+
+
 class TestNetwork:
     """Definitions from `docker compose config` against `docker network inspect`."""
 

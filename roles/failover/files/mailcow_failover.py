@@ -700,12 +700,20 @@ def evict(cfg: Config, *, wait: bool) -> None:
 
     It runs in a unit of its own. That way it survives the service it stops, and
     an SSH session that ends because it came in over the address that moves.
+
+    If nobody takes over, `evict` would start mailcow here again by itself. Should
+    that fail too, drbd-reactor would not know. This node would keep the disk
+    without running anything, and neither node would ever try again. So only lift
+    the block here. drbd-reactor tries every 20 seconds and cleans up in between.
     """
     options = ["--wait"] if wait else []
+    unblock = f"systemctl unmask --runtime drbd-services@{cfg.resource}.target"
     run(
         [
             "systemd-run", "--quiet", "--collect", "--unit=mailcow-failover-evict", *options,
-            "drbd-reactorctl", "evict", "--delay", "60", cfg.resource,
+            # Runs in any case, even if the command below is killed.
+            f"--property=ExecStopPost={unblock}",
+            "drbd-reactorctl", "evict", "--keep-masked", "--delay", "60", cfg.resource,
         ],
         timeout=300,
     )  # fmt: skip
@@ -1762,6 +1770,14 @@ def cmd_switchover(cfg: Config, args: argparse.Namespace) -> None:
             if (report.get("stack") or {}).get("state") == "healthy":
                 print(f"mailcow is up on {cfg.peer_name} after {time.monotonic() - begun:.0f}s")
                 return
+        # The other node had the disk when `evict` returned, or it never will.
+        peer = Drbd.read(cfg).peer(cfg.peer_name)
+        if peer is None or peer.role != "Primary":
+            raise FailoverError(
+                f"{cfg.peer_name} could not take over. Both servers keep trying, and "
+                "'mailcow-failover status' shows which one succeeds. To see the reason, run "
+                f"'journalctl -u drbd-reactor -u mailcow-failover' on {cfg.peer_name}"
+            )
         time.sleep(1)
     raise FailoverError(
         f"mailcow did not become healthy on {cfg.peer_name}, see 'mailcow-failover status'"

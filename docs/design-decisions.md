@@ -71,6 +71,19 @@ of it, and the server rebooted.
 systemd orders the start and stop of services, but not the cleanup after a
 failure. With only one service there is nothing to order.
 
+## Only drbd-reactor starts mailcow
+
+For a switchover, `drbd-reactorctl evict` blocks mailcow on the active server until
+the other one has taken over. If that does not happen within a minute, it starts
+mailcow on the old server again, all by itself. In a test where neither server could
+start mailcow, this went wrong: drbd-reactor did not know about that start, so
+nobody cleaned up after it. The old server kept the disk without running anything,
+the other one could not have it, and it would have stayed like that forever.
+
+Now `evict` only blocks and unblocks. Every start is left to drbd-reactor, which
+lets go of the disk after a failure and tries again, on both servers in turn. When
+the cause is gone, mail comes back without any help.
+
 ## A server that cannot let go of the disk reboots
 
 If something keeps the disk busy when a server has to give it up, there are two
