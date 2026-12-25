@@ -14,7 +14,6 @@ __pycache__/
 .pytest_cache/
 .ansible/
 /collections/
-/tests/e2e/results/
 
 # editors and OS
 .DS_Store

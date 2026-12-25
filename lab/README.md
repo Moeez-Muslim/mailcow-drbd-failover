@@ -4,7 +4,8 @@ Three virtual machines on your own computer, set up exactly like real servers.
 Break them as often as you like.
 
 You need macOS or Linux with [Lima 2](https://lima-vm.io), 7 GB of free memory
-and 25 GB of disk space, and `ansible-core` 2.16 or later.
+and 25 GB of disk space, and `ansible-core` 2.16 or later. Run everything from the
+top of this repository.
 
 ```sh
 lab/lab.sh up
@@ -21,7 +22,7 @@ The cluster address only exists inside the lab. To open mailcow in a browser,
 forward a port through the witness and go to <https://localhost:8443>:
 
 ```sh
-ssh -F ~/.lima/mailcow-witness/ssh.config -N -L 8443:192.168.104.100:443 lima-mailcow-witness
+ssh -F lab/ssh.config -N -L 8443:192.168.104.100:443 lima-mailcow-witness
 ```
 
 ## Break it
@@ -48,7 +49,7 @@ together take about 25 minutes.
 ```sh
 pip install -r requirements-dev.txt
 pytest tests/e2e --inventory lab/hosts.yml
-pytest tests/e2e --inventory lab/hosts.yml -k power_loss     # just one
+pytest tests/e2e --inventory lab/hosts.yml -k test_power_loss     # just one
 ```
 
 ## Clean up

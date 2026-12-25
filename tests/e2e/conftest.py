@@ -23,12 +23,16 @@ RESULTS = []
 
 
 def pytest_addoption(parser):
-    parser.addoption("--inventory", required=True, help="Ansible inventory of the test cluster")
+    parser.addoption(
+        "--inventory",
+        required=True,
+        help="Ansible inventory of the test cluster. Templates in its values are not evaluated.",
+    )
 
 
 class Node:
     def __init__(self, inventory_name, hostvars):
-        self.inventory_name = inventory_name
+        self.inventory_name = self.name = inventory_name
         self.vars = hostvars
         options = [
             option
