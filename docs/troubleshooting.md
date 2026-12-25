@@ -39,7 +39,8 @@ speaks of "data of an unknown kind".
 | --- | --- |
 | `quorum NO` | Fewer than two of the three machines see each other. Bring one back. If they are gone for good, see [When two of the three machines are gone](operations.md#when-two-of-the-three-machines-are-gone). |
 | Both disks `Inconsistent` | The first copy never finished. Run the playbook again. |
-| `mailcow was moved away and is still blocked from coming back` | A switchover was interrupted. Allow this server again with `drbd-reactorctl evict --unmask mailcow`. |
+| `mailcow was moved away and is still blocked from coming back` | Somebody used `drbd-reactorctl evict --keep-masked`. Allow this server again with `systemctl unmask --runtime drbd-services@mailcow.target`. |
+| `mail-a has the disk, but mailcow is not running there` | If it stays like that for a minute, run `systemctl stop drbd-promote@mailcow` on that server. It lets go of the disk, and both servers try again. |
 | `drbd-reactor is not running` | `systemctl start drbd-reactor` |
 
 If none of this applies, mailcow does not start. `journalctl -u mailcow-failover`

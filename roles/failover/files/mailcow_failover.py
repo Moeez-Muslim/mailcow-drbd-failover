@@ -1478,6 +1478,7 @@ def local_report(cfg: Config) -> dict[str, Any]:
         "drbd_module": None,
         "quorum": None,
         "stack": read_stack_state(),
+        "service": None,
         "maintenance": maintenance_reason(cfg),
         "kernel_problem": next_kernel_problem(),
         "takeover_problem": takeover_problem(cfg),
@@ -1489,6 +1490,9 @@ def local_report(cfg: Config) -> dict[str, Any]:
     with contextlib.suppress(FailoverError):
         settings = json.loads(run(["drbdsetup", "show", cfg.resource, "--json"], timeout=10))
         report["quorum"] = settings[0]["options"]["quorum"]
+    with contextlib.suppress(FailoverError):
+        show = ["systemctl", "show", "--value", "--property=ActiveState"]
+        report["service"] = run([*show, "mailcow-failover.service"], timeout=10).strip()
     with contextlib.suppress(FailoverError):
         report["docker"] = run(
             ["docker", "version", "--format", "{{.Server.Version}}"], timeout=10
@@ -1575,6 +1579,8 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
         state = stack.get("state", "starting or stopping")
         if state == "unhealthy":
             critical(f"mailcow is unhealthy: {'; '.join(stack.get('critical', []))}")
+        elif not stack and active.get("service") in ("inactive", "failed"):
+            critical(f"{active['node']} has the disk, but mailcow is not running there")
         elif state != "healthy" and not state.startswith("maintenance"):
             warning(f"mailcow is {state}")
         # Without a state, mailcow has not got that far yet or has just let go.
@@ -1650,7 +1656,7 @@ def render_status(cfg: Config, view: Overview, findings: Sequence[Finding]) -> s
         return {"Primary": "active", "Secondary": "standby"}.get(role, role.lower())
 
     drbd, here = view.drbd, view.here
-    rows = [(here["node"], role_name(drbd.role), drbd.disk, describe_stack(here))]
+    rows = [(here["node"], role_name(drbd.role), drbd.disk, describe_stack(here, drbd.role))]
     for peer in drbd.peers:
         if not peer.connected:
             note = "not connected"
@@ -1659,7 +1665,7 @@ def render_status(cfg: Config, view: Overview, findings: Sequence[Finding]) -> s
         elif peer.disk != "UpToDate":
             note = f"{peer.synced:.1f}% in sync"
         else:
-            note = describe_stack(view.there)
+            note = describe_stack(view.there, peer.role)
         if peer.name == cfg.peer_name:
             rows.append((peer.name, role_name(peer.role), peer.disk, note))
         else:
@@ -1685,12 +1691,14 @@ def describe_disk(state: str, peer: Peer | None) -> str:
     return f"{state} ({peer.synced:.1f}% in sync)" if peer and state == "Inconsistent" else state
 
 
-def describe_stack(report: dict[str, Any] | None) -> str:
+def describe_stack(report: dict[str, Any] | None, role: str) -> str:
     if report is None:
         return "no answer"
     stack = report.get("stack") or {}
     if not stack:
-        return "ready" if report.get("docker") else "Docker is not running"
+        if not report.get("docker"):
+            return "Docker is not running"
+        return "mailcow is not running" if role == "Primary" else "ready"
     return f"mailcow {stack['state']} for {describe_age(time.time() - stack['since'])}"
 
 

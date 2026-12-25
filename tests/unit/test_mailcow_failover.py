@@ -60,6 +60,7 @@ def report(node, **changes):
         "drbd_module": "9.3.4",
         "quorum": "majority",
         "stack": {},
+        "service": "active" if changes.get("stack") else "inactive",
         "maintenance": None,
         "kernel_problem": None,
         "takeover_problem": None,
@@ -675,8 +676,15 @@ class TestAssessment:
         ]
 
     def test_a_takeover_is_not_a_missing_address(self, assess):
-        [found] = assess(here=report("mail-a", stack={}, addresses=[]), there=report("mail-b"))
+        here = report("mail-a", stack={}, service="activating", addresses=[])
+        [found] = assess(here=here, there=report("mail-b"))
         assert found.text == "mailcow is starting or stopping"
+        assert found.severity is mf.Severity.WARNING
+
+    def test_the_disk_alone_is_no_mail_server(self, assess):
+        [found] = assess(here=report("mail-a", service="failed"), there=report("mail-b"))
+        assert found.text == "mail-a has the disk, but mailcow is not running there"
+        assert found.severity is mf.Severity.CRITICAL
 
     def test_looks_again_if_mailcow_moves_meanwhile(self, cfg, monkeypatch):
         before = drbd()
@@ -798,6 +806,13 @@ def test_status_table(cfg):
     assert lines[1].split() == ["mail-b", "standby", "UpToDate", "ready"]
     assert lines[2].split() == ["witness", "tie-breaker", "-", "connected"]
     assert lines[-1].startswith("ok")
+
+
+def test_status_does_not_call_an_idle_active_node_ready(cfg):
+    view = mf.Overview(drbd(), report("mail-a"), report("mail-b"))
+    lines = mf.render_status(cfg, view, []).splitlines()
+    assert lines[0].endswith("mailcow is not running")
+    assert lines[1].endswith("ready")
 
 
 def test_a_failed_command_shows_its_last_line():
