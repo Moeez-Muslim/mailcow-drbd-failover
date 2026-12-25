@@ -1663,8 +1663,9 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
         elif alone:
             warning(f"tie-breaker {other.name} is not connected, the next failure stops mail")
 
-    active = here if drbd.active else there
-    if not drbd.active and not (peer and peer.role == "Primary"):
+    peer_active = peer is not None and peer.role == "Primary"
+    active = here if drbd.active else there if peer_active else None
+    if not drbd.active and not peer_active:
         critical("no node is active, mail is down")
     elif active is not None:
         stack = active.get("stack") or {}
@@ -1687,27 +1688,24 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
                 blocks_move=True,
             )
 
-    if there is None:
-        if peer and peer.connected:
-            warning(f"cannot reach {cfg.peer_name} over SSH to check it", blocks_move=True)
-    else:
-        if not there.get("docker"):
-            critical(f"Docker is not running on {there['node']}", blocks_move=True)
-        if there.get("takeover_problem"):
-            critical(f"{there['node']}: {there['takeover_problem']}", blocks_move=True)
-        if there.get("outside") is False:
-            critical(f"{there['node']} cannot reach {cfg.ping_address}", blocks_move=True)
-        for name, label in (("docker", "Docker"), ("drbd_module", "DRBD"), ("version", "tool")):
-            if there.get(name) and here.get(name) and there[name] != here[name]:
-                warning(
-                    f"{label} versions differ: {here['node']} has {here[name]}, "
-                    f"{there['node']} has {there[name]}"
-                )
-    if here.get("takeover_problem"):
-        critical(f"{here['node']}: {here['takeover_problem']}")
+    if there is None and peer and peer.connected:
+        warning(f"cannot reach {cfg.peer_name} over SSH to check it", blocks_move=True)
+    for name, label in (("docker", "Docker"), ("drbd_module", "DRBD"), ("version", "tool")):
+        if there and there.get(name) and here.get(name) and there[name] != here[name]:
+            warning(
+                f"{label} versions differ: {here['node']} has {here[name]}, "
+                f"{there['node']} has {there[name]}"
+            )
     for report in reports:
-        if report is not active and report.get("addresses"):
+        idle = report is not active
+        if idle and not report.get("docker"):
+            critical(f"Docker is not running on {report['node']}", blocks_move=True)
+        if idle and report.get("outside") is False:
+            critical(f"{report['node']} cannot reach {cfg.ping_address}", blocks_move=True)
+        if idle and report.get("addresses"):
             critical(f"{report['node']} is not active but has {', '.join(report['addresses'])}")
+        if report.get("takeover_problem"):
+            critical(f"{report['node']}: {report['takeover_problem']}", blocks_move=idle)
         if report.get("quorum") == "off":
             critical(
                 f"quorum is switched off on {report['node']}, so both servers could become "
@@ -1717,23 +1715,22 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
             warning(f"maintenance on {report['node']}: {report['maintenance']}")
         if report.get("kernel_problem"):
             warning(f"{report['node']}: {report['kernel_problem']}")
-    idle = there if drbd.active else here
-    needs = (active or {}).get("needs")
-    if needs and idle:
-        busy = port_conflicts(needs["ports"], idle.get("listening") or [])
-        if busy:
-            critical(
-                f"mailcow cannot start on {idle['node']}, because other programs use its "
-                f"ports: {', '.join(busy)}",
-                blocks_move=True,
-            )
-        wanted, present = needs["images"], idle.get("images")
-        missing = [] if present is None else outdated_images(wanted, wanted, present)
-        if missing:
-            warning(
-                f"{idle['node']} lacks {len(missing)} current images, "
-                "a failover would have to download them"
-            )
+        needs = (active or {}).get("needs")
+        if needs and idle and not report.get("stack"):
+            busy = port_conflicts(needs["ports"], report.get("listening") or [])
+            if busy:
+                critical(
+                    f"mailcow cannot start on {report['node']}, because other programs use "
+                    f"its ports: {', '.join(busy)}",
+                    blocks_move=True,
+                )
+            wanted, present = needs["images"], report.get("images")
+            missing = [] if present is None else outdated_images(wanted, wanted, present)
+            if missing:
+                warning(
+                    f"{report['node']} lacks {len(missing)} current images, "
+                    "a failover would have to download them"
+                )
     return sorted(found, key=lambda finding: -finding.severity)
 
 

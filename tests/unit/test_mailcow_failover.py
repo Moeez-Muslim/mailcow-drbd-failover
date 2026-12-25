@@ -828,25 +828,42 @@ class TestAssessment:
         assert [item.severity.name for item in found] == ["WARNING"]
         assert text in found[0].text
 
-    @pytest.mark.parametrize("asked_on", ["mail-a", "mail-b"])
-    def test_both_know_what_the_standby_lacks(self, assess, asked_on):
-        needs = {"ports": [["", "25"]], "images": {"mariadb:10.11": "new", "redis:7": "same"}}
-        active = report("mail-a", stack=stack(), needs=needs)
-        idle = report(
-            "mail-b",
-            listening=[["127.0.0.1", "25", "master"]],
-            images={"mariadb:10.11": "old", "redis:7": "same"},
-        )
-        if asked_on == "mail-a":
-            port, image = assess(here=active, there=idle)
-        else:
-            state = drbd(standby(role="Primary"), role="Secondary")
-            port, image = assess(state, here=idle, there=active)
-        assert "mail-b, because other programs use its ports: 25 (master)" in port.text
-        assert port.severity is mf.Severity.CRITICAL
-        assert port.blocks_move
-        assert "mail-b lacks 1 current images" in image.text
-        assert image.severity is mf.Severity.WARNING
+    @pytest.mark.parametrize(
+        ("trouble", "text"),
+        [
+            ({"docker": None}, "Docker is not running on mail-b"),
+            ({"outside": False}, "mail-b cannot reach"),
+            ({"takeover_problem": "drbd-reactor is not running"}, "drbd-reactor is not running"),
+            ({"kernel_problem": "kernel 6.8.0 has no DRBD 9 module"}, "kernel 6.8.0"),
+            ({"listening": [["127.0.0.1", "25", "master"]]}, "use its ports: 25 (master)"),
+            ({"images": {"mariadb:10.11": "old", "redis:7": "x"}}, "lacks 1 current images"),
+            ({"unconnected": ["witness"]}, "mail-b is not connected to tie-breaker witness"),
+        ],
+    )
+    def test_both_servers_know_what_is_wrong_with_the_standby(self, assess, trouble, text):
+        images = {"mariadb:10.11": "new", "redis:7": "x"}
+        needs = {"ports": [["", "25"]], "images": images}
+        active = report("mail-a", stack=stack(), images=images, needs=needs)
+        idle = report("mail-b", **({"images": images} | trouble))
+        [found] = assess(here=active, there=idle)
+        assert text in found.text
+        assert assess(drbd(standby(role="Primary"), role="Secondary"), here=idle, there=active) == [
+            found
+        ]
+
+    def test_mailcow_does_not_get_in_its_own_way(self, assess):
+        """In a split brain it runs on both servers."""
+        runs = {
+            "stack": stack(),
+            "needs": {"ports": [["", "25"]], "images": {}},
+            "listening": [["0.0.0.0", "25", "dockerd"]],
+        }
+        apart = drbd(standby(connected=False, role="Unknown"))
+        found = assess(apart, here=report("mail-a", **runs), there=report("mail-b", **runs))
+        assert [item.text for item in found] == [
+            "mail-b is not connected, there is no second copy of new mail",
+            "mail-b is not active but has 192.0.2.10/24",
+        ]
 
     @pytest.mark.parametrize(
         ("here", "there", "text"),
