@@ -46,6 +46,14 @@
     enabled: true
     state: started
 
+# If the first run was interrupted, the file is not new any more, but nobody read it.
+- name: See whether it has read its config
+  ansible.builtin.stat:
+    path: /run/systemd/system/drbd-services@{{ drbd_resource }}.target.d/reactor.conf
+  register: failover_reactor_units
+  changed_when: not failover_reactor_units.stat.exists
+  notify: Reload drbd-reactor
+
 - name: Apply its config
   ansible.builtin.meta: flush_handlers
 

@@ -1462,6 +1462,14 @@ def next_kernel_problem() -> str | None:
     return f"kernel {kernel} has no DRBD 9 module, this node will not rejoin after a reboot"
 
 
+def reactor_files(cfg: Config) -> tuple[Path, Path]:
+    """drbd-reactor's config for mailcow, and what it generates when it reads that."""
+    return (
+        Path(f"/etc/drbd-reactor.d/{cfg.resource}.toml"),
+        Path(f"/run/systemd/system/drbd-services@{cfg.resource}.target.d/reactor.conf"),
+    )
+
+
 def takeover_problem(cfg: Config) -> str | None:
     """Why drbd-reactor on this node would not start mailcow, if it would not."""
 
@@ -1470,8 +1478,11 @@ def takeover_problem(cfg: Config) -> str | None:
 
     if show("drbd-reactor.service", "ActiveState") != "active":
         return "drbd-reactor is not running"
-    if not Path(f"/etc/drbd-reactor.d/{cfg.resource}.toml").exists():
+    config, generated = reactor_files(cfg)
+    if not config.exists():
         return "drbd-reactor has no config for mailcow"
+    if not generated.exists():
+        return "drbd-reactor has not read its config, run 'systemctl reload drbd-reactor'"
     if show(f"drbd-services@{cfg.resource}.target", "LoadState") == "masked":
         return "mailcow was moved away and is still blocked from coming back"
     return None

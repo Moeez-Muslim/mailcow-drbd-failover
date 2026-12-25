@@ -824,6 +824,35 @@ class TestAssessment:
         assert [item.severity.name for item in found] == ["CRITICAL", "WARNING"]
 
 
+class TestTakeoverProblem:
+    @pytest.fixture
+    def problem(self, cfg, monkeypatch, tmp_path):
+        """What is said if systemd answers this, and if drbd-reactor has these files."""
+        config, generated = tmp_path / "mailcow.toml", tmp_path / "reactor.conf"
+
+        def run(state="active", load="loaded", files=(config, generated)):
+            for path in files:
+                path.touch()
+            answers = {"ActiveState": state, "LoadState": load}
+            monkeypatch.setattr(
+                mf, "run", lambda argv, **_: answers[argv[3].removeprefix("--property=")] + "\n"
+            )
+            monkeypatch.setattr(mf, "reactor_files", lambda _: (config, generated))
+            return mf.takeover_problem(cfg)
+
+        run.config = config
+        return run
+
+    def test_none(self, problem):
+        assert problem() is None
+
+    def test_reasons(self, problem):
+        assert problem(files=()) == "drbd-reactor has no config for mailcow"
+        assert "has not read its config" in problem(files=(problem.config,))
+        assert problem(state="inactive") == "drbd-reactor is not running"
+        assert "still blocked" in problem(load="masked")
+
+
 def test_status_table(cfg):
     here = report("mail-a", stack=stack(since=time.time() - 7500))
     view = mf.Overview(drbd(), here, report("mail-b"))
