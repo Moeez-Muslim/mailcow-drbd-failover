@@ -1463,6 +1463,11 @@ class Severity(enum.IntEnum):
     CRITICAL = 2
 
 
+def tool_version() -> str:
+    """The version and a hash of this file, which can differ between two servers."""
+    return f"{__version__}-{hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:8]}"
+
+
 def next_kernel_problem() -> str | None:
     """Notice a new kernel that would boot without DRBD 9."""
 
@@ -1544,7 +1549,7 @@ def local_report(cfg: Config) -> dict[str, Any]:
     """What this node knows about itself."""
     report: dict[str, Any] = {
         "node": os.uname().nodename,
-        "version": __version__,
+        "version": tool_version(),
         "docker": None,
         "drbd_module": None,
         "unconnected": [],
@@ -1922,7 +1927,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mailcow-failover", description="Operate a mailcow failover pair."
     )
-    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--version", action="version", version=tool_version())
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     def add(

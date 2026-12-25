@@ -819,6 +819,7 @@ class TestAssessment:
         [
             ({"there": None}, "cannot reach mail-b over SSH"),
             ({"there": report("mail-b", docker="28.0.0")}, "mail-a has 29.10.2, mail-b has 28.0.0"),
+            ({"there": report("mail-b", version="0.1.0-22222222")}, "tool versions differ"),
             ({"there": report("mail-b", maintenance="testing")}, "maintenance on mail-b: testing"),
         ],
     )
