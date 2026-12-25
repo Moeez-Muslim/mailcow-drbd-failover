@@ -122,7 +122,7 @@ exists, so it waited two minutes, and until then the mailbox did not open.
 The service deletes locks that are older than its own start. Nothing on this
 server can hold them, and the other server cannot write to the disk.
 
-## The queue is flushed after a takeover
+## The queue is flushed whenever mailcow comes back
 
 Postfix confirms a message once it is safely in its queue, and delivers it a moment
 later. If the server fails in between, the other one finds the message in the
@@ -133,6 +133,10 @@ watchdog, on the same queue. When both start and find messages there, they get i
 each other's way, and put some of them back with a time stamp in the future. In 12
 out of 12 restarts with waiting messages, some were left behind like that. One
 `postqueue -f` after the start delivers them right away.
+
+The same happens when only Postfix starts again, for example after a repair. That was
+missed at first. The failure tests rarely had a message in the queue at the right
+moment, and one run in many was too slow. Now the test makes sure that there is one.
 
 ## Containers without data are stopped quickly
 

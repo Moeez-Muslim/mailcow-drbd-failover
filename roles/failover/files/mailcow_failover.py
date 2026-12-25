@@ -866,6 +866,7 @@ def apply_changes(cfg: Config) -> None:
         raise FailoverError("mailcow did not become healthy, see 'docker compose ps'")
     release_clients()
     report_health(cfg, check_stack(cfg, probe=False))
+    deliver_waiting_mail(cfg)
 
 
 def wait_until_healthy(cfg: Config, deadline: float) -> bool:
@@ -923,13 +924,16 @@ def cmd_run(cfg: Config, _args: argparse.Namespace) -> None:
 
 
 def deliver_waiting_mail(cfg: Config) -> None:
-    """Deliver what the other node had accepted but not delivered yet.
+    """Deliver what had been accepted but not delivered when Postfix stopped.
 
     mailcow runs a second queue manager for its watchdog, on the same queue. When
     both start and find messages there, they get in each other's way, and some of
     the messages then wait for up to five minutes.
     """
-    compose(cfg, "exec", "--no-TTY", "postfix-mailcow", "postqueue", "-f")
+    try:
+        compose(cfg, "exec", "--no-TTY", "postfix-mailcow", "postqueue", "-f")
+    except FailoverError as error:
+        log(f"mail in the queue may have to wait some minutes: {error}", 4)
 
 
 def report_health(cfg: Config, health: Health) -> None:
@@ -960,11 +964,12 @@ def monitor(cfg: Config, was_healthy: bool) -> NoReturn:
             healthy = not health.critical
             report_health(cfg, health)
             if healthy != was_healthy:
+                was_healthy = healthy
                 if healthy:
                     notify(cfg, "recovered", "mailcow is healthy again")
+                    deliver_waiting_mail(cfg)
                 else:
                     notify(cfg, "degraded", f"mailcow is unhealthy: {'; '.join(health.critical)}")
-                was_healthy = healthy
             action = escalation.next_action(now, healthy, lambda: failover_would_help(cfg))
             if action is Action.REPAIR:
                 log("repairing the stack in place", 4)

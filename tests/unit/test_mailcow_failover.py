@@ -541,6 +541,50 @@ class TestEscalation:
         assert escalation.next_action(120, False, lambda: True) is mf.Action.NOTHING
 
 
+class TestMonitor:
+    @pytest.fixture
+    def watch(self, cfg, monkeypatch):
+        """Let the monitor see some rounds of problems, and return what it did."""
+
+        def play(*rounds, was_healthy=True):
+            left, did = list(rounds), []
+
+            def pause(_):
+                if not left:
+                    raise EOFError
+
+            monkeypatch.setattr(mf, "pause", pause)
+            monkeypatch.setattr(mf, "maintenance_reason", lambda _: None)
+            monkeypatch.setattr(mf, "check_stack", lambda *_, **__: mf.Health(left.pop(0)))
+            monkeypatch.setattr(mf, "report_health", lambda *_: None)
+            monkeypatch.setattr(mf, "notify", lambda _, event, __: did.append(event))
+            monkeypatch.setattr(mf, "start_stack", lambda _: did.append("repair"))
+            monkeypatch.setattr(mf, "compose", lambda _, *command: did.append(command[-2:]))
+            with pytest.raises(EOFError):
+                mf.monitor(dataclasses.replace(cfg, repair_after=0), was_healthy)
+            return did
+
+        return play
+
+    def test_leaves_a_healthy_stack_alone(self, watch):
+        assert watch([], [], []) == []
+
+    def test_mail_does_not_wait_after_a_repair(self, watch):
+        did = watch([], ["postfix-mailcow has no container"], [], [])
+        assert did == ["degraded", "repair", "recovered", ("postqueue", "-f")]
+
+    def test_mail_does_not_wait_after_a_slow_start(self, watch):
+        assert watch([], [], was_healthy=False) == ["recovered", ("postqueue", "-f")]
+
+    def test_goes_on_if_the_queue_cannot_be_flushed(self, cfg, monkeypatch, capsys):
+        def compose(*_):
+            raise mf.FailoverError("no such container")
+
+        monkeypatch.setattr(mf, "compose", compose)
+        mf.deliver_waiting_mail(cfg)
+        assert "no such container" in capsys.readouterr().out
+
+
 class TestFailoverWouldHelp:
     @pytest.fixture
     def ask(self, cfg, monkeypatch):

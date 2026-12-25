@@ -140,6 +140,10 @@ def test_docker_failure(cluster, mail, pair):
 def test_container_failure(cluster, mail, pair):
     """Postfix container disappears."""
     active, _ = pair
+    # Without its queue managers Postfix still accepts messages, but does not deliver
+    # them. The new container finds them in the queue and must not let them wait.
+    active.run("pkill --signal STOP --exact qmgr")
+    time.sleep(8)
     active.run("docker rm --force mailcowdockerized-postfix-mailcow-1")
     cluster.wait_for(
         lambda: active.run("docker ps --quiet --filter name=postfix-mailcow"),
