@@ -35,7 +35,7 @@ pytest
 
 They cannot tell whether a failover works. For changes to the roles or the tool,
 also run the tests that break [the lab](lab/README.md) on purpose, at least the
-ones that fit your change.
+ones that fit your change. GitHub repeats all of them once a week.
 
 ## Some principles
 
