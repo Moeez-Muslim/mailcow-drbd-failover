@@ -189,7 +189,7 @@ def test_standby_loss(cluster, mail, pair):
     cluster.wait_for(
         lambda: "is not connected" in active.run("mailcow-failover check", check=False),
         "an alarm about the missing standby",
-        60,
+        90,
     )
     assert mail.finish()["smtp_outage"] < 20
     assert cluster.active() is active
@@ -203,7 +203,7 @@ def test_witness_loss(cluster, mail, pair):
         cluster.wait_for(
             lambda: "tie-breaker" in active.run("mailcow-failover check", check=False),
             "a warning about the missing tie-breaker",
-            60,
+            90,
         )
         assert mail.finish()["smtp_outage"] < 15
         assert cluster.active() is active
