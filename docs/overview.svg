@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
+  <title id="title">Normal operation and failover</title>
+  <desc id="desc">On the left, clients reach mailcow on mail-a through the cluster address, and DRBD writes every block to the disks of mail-a and mail-b. On the right, mail-a has failed, and mail-b runs mailcow with the same address and the same data. A witness holds the third vote.</desc>
+  <style>
+    text { font: 14px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #1f2328; text-anchor: middle }
+    .h { font-size: 17px; font-weight: 600; text-anchor: start }
+    .name { font-weight: 600 }
+    .small { font-size: 12.5px; fill: #59636e }
+    .on { fill: #fff; font-weight: 600 }
+    .box { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1.5 }
+    .live { stroke: #1a7f37; stroke-width: 2 }
+    .run { fill: #1a7f37 }
+    .vip { fill: #0969da }
+    .idle { fill: none; stroke: #818b98; stroke-width: 1.5; stroke-dasharray: 5 4 }
+    .disk { fill: #ddf4ff; stroke: #0969da; stroke-width: 1.5 }
+    .line { fill: none; stroke: #0969da; stroke-width: 2 }
+    .vote { fill: none; stroke: #818b98; stroke-width: 1.5; stroke-dasharray: 2 5; stroke-linecap: round }
+    .tip { fill: #0969da }
+    .dead { opacity: .38 }
+    .cross { stroke: #cf222e; stroke-width: 5; stroke-linecap: round }
+    .down { fill: #cf222e; font-weight: 600 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f6fc }
+      .small { fill: #9198a1 }
+      .box { fill: #151b23; stroke: #3d444d }
+      .live { stroke: #3fb950 }
+      .run { fill: #238636 }
+      .vip { fill: #1f6feb }
+      .disk { fill: #121d2f; stroke: #4493f8 }
+      .line { stroke: #4493f8 }
+      .tip { fill: #4493f8 }
+      .cross { stroke: #f85149 }
+      .down { fill: #f85149 }
+    }
+  </style>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="tip" d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+
+  <g>
+    <text class="h" x="0" y="18">Every day</text>
+    <rect class="box" x="120" y="40" width="220" height="34" rx="17"/>
+    <text x="230" y="62">Mail clients and servers</text>
+    <path class="line" d="M230 74C230 100 105 84 105 114" marker-end="url(#tip)"/>
+    <rect class="box live" x="1" y="132" width="208" height="186" rx="10"/>
+    <rect class="box" x="251" y="132" width="208" height="186" rx="10"/>
+    <rect class="vip" x="45" y="118" width="120" height="28" rx="14"/>
+    <text class="on" x="105" y="137">192.0.2.10</text>
+    <text class="name" x="105" y="170">mail-a: active</text>
+    <text class="name" x="355" y="170">mail-b: standby</text>
+    <rect class="run" x="25" y="184" width="160" height="34" rx="6"/>
+    <text class="on" x="105" y="206">mailcow</text>
+    <rect class="idle" x="275" y="184" width="160" height="34" rx="6"/>
+    <text class="small" x="355" y="205">ready to start</text>
+    <g><path class="disk" d="M60 246v44a45 10 0 0 0 90 0v-44"/><ellipse class="disk" cx="105" cy="246" rx="45" ry="10"/><text class="small" x="105" y="281">all data</text></g>
+    <g><path class="disk" d="M310 246v44a45 10 0 0 0 90 0v-44"/><ellipse class="disk" cx="355" cy="246" rx="45" ry="10"/><text class="small" x="355" y="281">all data</text></g>
+    <path class="line" d="M154 268H304" marker-end="url(#tip)"/>
+    <text class="small" x="230" y="260">DRBD</text>
+    <path class="vote" d="M105 319 180 378M355 319 280 378"/>
+    <rect class="box" x="165" y="378" width="130" height="50" rx="10"/>
+    <text class="name" x="230" y="399">witness</text>
+    <text class="small" x="230" y="417">third vote</text>
+  </g>
+
+  <g transform="translate(500)">
+    <text class="h" x="0" y="18">Half a minute after mail-a failed</text>
+    <rect class="box" x="120" y="40" width="220" height="34" rx="17"/>
+    <text x="230" y="62">Mail clients and servers</text>
+    <path class="line" d="M230 74C230 100 355 84 355 114" marker-end="url(#tip)"/>
+    <g class="dead">
+      <rect class="box" x="1" y="132" width="208" height="186" rx="10"/>
+      <rect class="idle" x="25" y="184" width="160" height="34" rx="6"/>
+      <path class="disk" d="M60 246v44a45 10 0 0 0 90 0v-44"/><ellipse class="disk" cx="105" cy="246" rx="45" ry="10"/>
+    </g>
+    <path class="cross" d="M80 200 130 250M130 200 80 250"/>
+    <text class="down" x="105" y="170">mail-a: down</text>
+    <rect class="box live" x="251" y="132" width="208" height="186" rx="10"/>
+    <rect class="vip" x="295" y="118" width="120" height="28" rx="14"/>
+    <text class="on" x="355" y="137">192.0.2.10</text>
+    <text class="name" x="355" y="170">mail-b: active</text>
+    <rect class="run" x="275" y="184" width="160" height="34" rx="6"/>
+    <text class="on" x="355" y="206">mailcow</text>
+    <g><path class="disk" d="M310 246v44a45 10 0 0 0 90 0v-44"/><ellipse class="disk" cx="355" cy="246" rx="45" ry="10"/><text class="small" x="355" y="281">all data</text></g>
+    <path class="vote" d="M355 319 280 378"/>
+    <rect class="box" x="165" y="378" width="130" height="50" rx="10"/>
+    <text class="name" x="230" y="399">witness</text>
+    <text class="small" x="230" y="417">third vote</text>
+    <text class="small" x="385" y="362">2 of 3 votes</text>
+  </g>
+</svg>
