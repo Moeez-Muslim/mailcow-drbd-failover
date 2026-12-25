@@ -79,9 +79,9 @@ after changing a setting.
 At the end it shows the state of the cluster:
 
 ```text
-mail-a   active       UpToDate      mailcow healthy for 0 min
-mail-b   standby      Inconsistent  12.4% in sync
-witness  tie-breaker  -             connected
+mail-a        active       UpToDate      mailcow healthy for 0 min
+mail-b        standby      Inconsistent  12.4% in sync
+mail-witness  tie-breaker  -             connected
 
 address  192.0.2.10/24
 quorum   yes

@@ -78,9 +78,9 @@ now, and `mailcow-failover check` tells your monitoring system:
 
 ```console
 # mailcow-failover status
-mail-a   active       UpToDate  mailcow healthy for 3 d
-mail-b   standby      UpToDate  ready
-witness  tie-breaker  -         connected
+mail-a        active       UpToDate  mailcow healthy for 3 d
+mail-b        standby      UpToDate  ready
+mail-witness  tie-breaker  -         connected
 
 address  192.0.2.10/24
 quorum   yes
