@@ -68,8 +68,9 @@ older MariaDB on the standby could not open the files of a newer one.
 6. When the dead server comes back, it removes the containers it still has, copies
    the blocks that changed in the meantime and becomes the standby.
 
-In the lab DRBD noticed after 3 seconds, taking over the disk took 1 second and
-starting mailcow 19.
+This is one power cut in the lab, seen by somebody who sends mail all the time:
+
+![DRBD needs 6 seconds to notice that the server is gone. The standby takes the disk and the address in 2 seconds and starts mailcow in 18. After another 4 seconds the first message gets through.](images/timeline.svg)
 
 The first few messages can take several seconds to be accepted, because the spam
 filter needs many DNS lookups and the DNS cache starts out empty.

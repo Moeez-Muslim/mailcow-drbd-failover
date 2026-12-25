@@ -18,6 +18,18 @@ accepted. This takes about half a minute, and nobody has to get up for it.
 - **One Ansible playbook** sets it all up. It refuses to use a disk if it finds
   anything on it.
 
+## How it works
+
+[DRBD](https://linbit.com/drbd/) keeps the disks of both servers identical. A server
+may only write while it sees at least one of the other two, and only a server that may
+write gets mailcow and its address.
+[drbd-reactor](https://github.com/LINBIT/drbd-reactor) starts mailcow there, and a
+small service watches over it. [More about how it works](docs/how-it-works.md)
+
+Most of the time goes into starting mailcow:
+
+![DRBD needs 6 seconds to notice that the server is gone. The standby takes the disk and the address in 2 seconds and starts mailcow in 18. After another 4 seconds the first message gets through.](docs/images/timeline.svg)
+
 ## What a mail user notices
 
 The [tests](tests/e2e/test_failover.py) send and read mail without a pause while

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 260" role="img" aria-labelledby="title desc">
+  <title id="title">Where the half minute goes</title>
+  <desc id="desc">One measured power cut. DRBD notices after 6 s that the server is gone. The standby takes over the disk and the address in 2 s. mailcow starts in 18 s. After another 4 s, the first message gets through.</desc>
+  <style>
+    svg { --back: #f6f8fa; --edge: #d1d9e0; --ink: #1f2328; --soft: #59636e; --bar: #0969da; --live: #1a7f37; --dead: #cf222e }
+    @media (prefers-color-scheme: dark) {
+      svg { --back: #151b23; --edge: #3d444d; --ink: #f0f6fc; --soft: #9198a1; --bar: #4493f8; --live: #3fb950; --dead: #f85149 }
+    }
+    text { font: 14px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 16px; font-weight: 600 }
+    .soft { font-size: 13px; fill: var(--soft) }
+    .tick { text-anchor: middle }
+    .step { text-anchor: end }
+    .value { font-weight: 600; stroke: var(--back); stroke-width: 5px; paint-order: stroke }
+  </style>
+  <rect x=".5" y=".5" width="839" height="259" rx="14" fill="var(--back)" stroke="var(--edge)"/>
+  <text class="title" x="28" y="42">Where the half minute goes</text>
+  <path d="M292.0 74V214" stroke="var(--edge)"/><text class="soft tick" x="292.0" y="234">0 s</text>
+  <path d="M428.0 74V214" stroke="var(--edge)"/><text class="soft tick" x="428.0" y="234">10 s</text>
+  <path d="M564.0 74V214" stroke="var(--edge)"/><text class="soft tick" x="564.0" y="234">20 s</text>
+  <path d="M700.0 74V214" stroke="var(--edge)"/><text class="soft tick" x="700.0" y="234">30 s</text>
+  <text class="step" x="278" y="98">DRBD notices that the server is gone</text><rect x="292.0" y="86" width="80.1" height="15" rx="4" fill="var(--bar)"/><text class="value" x="381.1" y="98">6 s</text>
+  <text class="step" x="278" y="130">The standby takes disk and address</text><rect x="372.1" y="118" width="31.5" height="15" rx="4" fill="var(--bar)"/><text class="value" x="412.6" y="130">2 s</text>
+  <text class="step" x="278" y="162">mailcow starts</text><rect x="403.6" y="150" width="248.9" height="15" rx="4" fill="var(--bar)"/><text class="value" x="661.5" y="162">18 s</text>
+  <text class="step" x="278" y="194">The first message gets through</text><rect x="652.5" y="182" width="47.5" height="15" rx="4" fill="var(--bar)"/><text class="value" x="709.0" y="194">4 s</text>
+  <circle cx="292" cy="70" r="5" fill="var(--dead)"/><text class="soft" x="304" y="74">power cut</text>
+  <circle cx="700.0" cy="70" r="5" fill="var(--live)"/><text class="soft" x="712.0" y="74">mail flows</text>
+</svg>
