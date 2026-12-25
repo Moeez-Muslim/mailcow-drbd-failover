@@ -65,12 +65,47 @@
           which is not a block device.
         quiet: true
 
+    - name: Check that the disk is empty or already part of this cluster
+      ansible.builtin.include_role:
+        name: drbd
+        tasks_from: check_disk
+
+    - name: Look for an existing mailcow
+      ansible.builtin.stat:
+        path: "{{ mailcow_directory }}"
+      register: preflight_mailcow
+
+    - name: Leave an existing installation alone
+      ansible.builtin.assert:
+        that: not preflight_mailcow.stat.exists or preflight_mailcow.stat.islnk
+        fail_msg: >-
+          {{ inventory_hostname }} already has mailcow in {{ mailcow_directory }}.
+          Nothing was changed. docs/migration.md explains how to move it into the cluster.
+        quiet: true
+
     - name: Check that the interface exists
       ansible.builtin.assert:
         that: mailcow_vip_interface in ansible_facts['interfaces']
         fail_msg: >-
           {{ inventory_hostname }} has no interface {{ mailcow_vip_interface }}. It has
           {{ ansible_facts['interfaces'] | sort | join(', ') }}.
+        quiet: true
+
+    - name: Look for the cluster address on another machine
+      ansible.builtin.command: ping -q -c 2 -i 0.5 -W 1 {{ mailcow_vip | split('/') | first }}
+      register: preflight_ping
+      changed_when: false
+      failed_when: false
+      when: >-
+        mailcow_vip | split('/') | first not in
+        groups['mail_nodes'] | map('extract', hostvars, ['ansible_facts', 'all_ipv4_addresses']) | flatten
+
+    - name: Check that nobody else uses the cluster address
+      ansible.builtin.assert:
+        that: preflight_ping is skipped or preflight_ping.rc != 0
+        fail_msg: >-
+          {{ mailcow_vip | split('/') | first }} answers, but neither mail server has it.
+          Two machines with the same address would take mail away from each other.
         quiet: true
 
     - name: Look for other programs on the ports mailcow needs

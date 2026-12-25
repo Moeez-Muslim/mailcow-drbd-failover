@@ -8,19 +8,6 @@
       - openssl
       - "{{ 'xfsprogs' if mailcow_filesystem == 'xfs' else 'e2fsprogs' }}"
 
-- name: Look for an existing mailcow
-  ansible.builtin.stat:
-    path: "{{ mailcow_directory }}"
-  register: mailcow_existing
-
-- name: Leave an existing installation alone
-  ansible.builtin.assert:
-    that: not mailcow_existing.stat.exists or mailcow_existing.stat.islnk
-    fail_msg: >-
-      {{ inventory_hostname }} already has mailcow in {{ mailcow_directory }}.
-      Nothing was changed. docs/migration.md explains how to move it into the cluster.
-    quiet: true
-
 - name: Create the mount point
   ansible.builtin.file:
     path: "{{ mailcow_mountpoint }}"

@@ -1,0 +1,25 @@
+---
+# blkid takes some of DRBD's disks for ordinary filesystems, such as one that has been
+# grown. So ask DRBD first, if it is there already.
+- name: Look for anything already on the disk
+  ansible.builtin.shell: |
+    if command -v drbdmeta > /dev/null &&
+       drbdmeta {{ drbd_minor }} v09 {{ drbd_disk | quote }} internal dstate < /dev/null > /dev/null 2>&1
+    then
+      echo drbd
+    else
+      blkid --probe --output value --match-tag TYPE --match-tag PTTYPE {{ drbd_disk | quote }}
+    fi
+  register: drbd_disk_content
+  changed_when: false
+  failed_when: drbd_disk_content.rc not in [0, 2]
+
+- name: Refuse to touch a disk that is in use
+  ansible.builtin.assert:
+    that: drbd_disk_content.stdout | trim in ['', 'drbd']
+    fail_msg: >-
+      {{ drbd_disk }} on {{ inventory_hostname }} already contains
+      "{{ drbd_disk_content.stdout | trim | replace('\n', ', ') }}". Nothing was changed.
+      Set drbd_disk to an empty disk or partition. If this really is the right one,
+      clear it yourself with: wipefs --all {{ drbd_disk }}
+    quiet: true
