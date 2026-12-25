@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 546" role="img" aria-labelledby="title desc">
+  <title id="title">Recording of a failover</title>
+  <desc id="desc">mailcow-a, the active mail server, is switched off without a warning. For 30 seconds no mail can be sent. Then mailcow-b is active and mail flows again. In the end, every message that was accepted is in the mailbox.</desc>
+  <style>
+    text { font: 13.3px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; fill: #d1d7e0; white-space: pre }
+    .good { fill: #56d364 } .warn { fill: #e3b341 } .bad { fill: #ff7b72 } .soft { fill: #9198a1 }
+    .command { font-weight: 600; fill: #f0f6fc }
+    .note, .mark { font: 12.5px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #9198a1 }
+    .note { text-anchor: end }
+    .rule { stroke: #3d444d }
+    @keyframes mail { 0% { transform: translate(0, 0) } 10.13% { transform: translate(0, -19px) } 11.62% { transform: translate(0, -38px) } 13.1% { transform: translate(0, -57px) } 14.59% { transform: translate(0, -76px) } 16.08% { transform: translate(0, -95px) } 17.56% { transform: translate(0, -114px) } 19.05% { transform: translate(0, -133px) } 20.54% { transform: translate(0, -152px) } 22.02% { transform: translate(0, -171px) } 23.51% { transform: translate(0, -190px) } 25% { transform: translate(0, -209px) } 26.48% { transform: translate(0, -228px) } 27.97% { transform: translate(0, -247px) } 29.45% { transform: translate(0, -266px) } 30.94% { transform: translate(0, -285px) } 32.43% { transform: translate(0, -304px) } 33.92% { transform: translate(0, -323px) } 35.4% { transform: translate(0, -342px) } 36.89% { transform: translate(0, -361px) } 38.38% { transform: translate(0, -380px) } 39.86% { transform: translate(0, -399px) } 41.35% { transform: translate(0, -418px) } 42.83% { transform: translate(0, -437px) } 44.32% { transform: translate(0, -456px) } 45.81% { transform: translate(0, -475px) } 47.3% { transform: translate(0, -494px) } 48.78% { transform: translate(0, -513px) } 50.27% { transform: translate(0, -532px) } 51.75% { transform: translate(0, -551px) } 53.24% { transform: translate(0, -570px) } 54.72% { transform: translate(0, -589px) } 56.21% { transform: translate(0, -608px) } 57.7% { transform: translate(0, -627px) } 59.18% { transform: translate(0, -646px) } 60.67% { transform: translate(0, -665px) } 62.16% { transform: translate(0, -684px) } 63.64% { transform: translate(0, -703px) } 65.12% { transform: translate(0, -722px) } 66.61% { transform: translate(0, -741px) } 68.1% { transform: translate(0, -760px) } 69.58% { transform: translate(0, -779px) } 71.06% { transform: translate(0, -798px) } 72.54% { transform: translate(0, -817px) } 74.03% { transform: translate(0, -836px) } 75.5% { transform: translate(0, -874px) } 76.29% { transform: translate(0, -912px) } }
+    .mail { transform: translate(0, -912px); animation: mail 22.5s step-end infinite }
+    @keyframes status { 0% { transform: translate(0px, 0) } 43.74% { transform: translate(-840px, 0) } 56.57% { transform: translate(-1680px, 0) } 69.25% { transform: translate(-2520px, 0) } }
+    .status { transform: translate(-2520px, 0); animation: status 22.5s step-end infinite }
+    @keyframes typed { 0% { opacity: 0 } 14.81% { opacity: 1 } }
+    .typed { animation: typed 22.5s step-end infinite }
+    @keyframes prompt { 0% { opacity: 1 } 14.81% { opacity: 0 } }
+    .prompt { opacity: 0; animation: prompt 22.5s step-end infinite }
+    @keyframes film { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+    .film { transform-origin: 28px; animation: film 22.5s linear infinite }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important } }
+  </style>
+  <rect x=".5" y=".5" width="839" height="545" rx="12" fill="#0d1117" stroke="#3d444d"/>
+  <text x="28" y="30"><tspan class="soft">$ </tspan></text>
+  <text class="command typed" x="44" y="30">limactl stop --force mailcow-a</text>
+  <rect class="prompt" x="44" y="18" width="8" height="16" fill="#9198a1"/>
+  <text class="note" x="812" y="30">the active mail server loses power</text>
+  <path class="rule" d="M0 48H840M0 229H840M0 484H840"/>
+  <text x="28" y="72"><tspan class="soft">$ </tspan><tspan class="command">lab/lab.sh mail</tspan></text>
+  <text class="note" x="812" y="72">a user who never stops sending and reading</text>
+  <svg y="82" width="840" height="133"><g class="mail">
+<text x="28" y="14">12:25:52     8 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="33">12:25:53    12 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="52">12:25:54    20 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="71">12:25:55    24 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="90">12:25:56    32 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="109">12:25:57    40 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="128">12:25:58    48 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="147">12:25:59    52 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="166">12:26:00    56 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="185">12:26:01    60 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="204">12:26:02    64 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="223">12:26:03    68 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="242">12:26:04    68 messages accepted   sending: ok                 reading: <tspan class="warn">nothing for 2 s</tspan></text>
+<text x="28" y="261">12:26:05    68 messages accepted   sending: <tspan class="warn">nothing for 3 s</tspan>    reading: <tspan class="warn">nothing for 3 s</tspan></text>
+<text x="28" y="280">12:26:06    68 messages accepted   sending: <tspan class="warn">nothing for 4 s</tspan>    reading: <tspan class="warn">nothing for 4 s</tspan></text>
+<text x="28" y="299">12:26:07    68 messages accepted   sending: <tspan class="warn">nothing for 5 s</tspan>    reading: <tspan class="warn">nothing for 5 s</tspan></text>
+<text x="28" y="318">12:26:08    68 messages accepted   sending: <tspan class="warn">nothing for 6 s</tspan>    reading: <tspan class="warn">nothing for 6 s</tspan></text>
+<text x="28" y="337">12:26:09    68 messages accepted   sending: <tspan class="warn">nothing for 7 s</tspan>    reading: <tspan class="warn">nothing for 7 s</tspan></text>
+<text x="28" y="356">12:26:10    68 messages accepted   sending: <tspan class="warn">nothing for 8 s</tspan>    reading: <tspan class="warn">nothing for 8 s</tspan></text>
+<text x="28" y="375">12:26:11    68 messages accepted   sending: <tspan class="warn">nothing for 9 s</tspan>    reading: <tspan class="warn">nothing for 9 s</tspan></text>
+<text x="28" y="394">12:26:12    68 messages accepted   sending: <tspan class="warn">nothing for 10 s</tspan>   reading: <tspan class="warn">nothing for 10 s</tspan></text>
+<text x="28" y="413">12:26:13    68 messages accepted   sending: <tspan class="warn">nothing for 11 s</tspan>   reading: <tspan class="warn">nothing for 11 s</tspan></text>
+<text x="28" y="432">12:26:14    68 messages accepted   sending: <tspan class="warn">nothing for 12 s</tspan>   reading: <tspan class="warn">nothing for 12 s</tspan></text>
+<text x="28" y="451">12:26:15    68 messages accepted   sending: <tspan class="warn">nothing for 13 s</tspan>   reading: <tspan class="warn">nothing for 13 s</tspan></text>
+<text x="28" y="470">12:26:16    68 messages accepted   sending: <tspan class="warn">nothing for 14 s</tspan>   reading: <tspan class="warn">nothing for 14 s</tspan></text>
+<text x="28" y="489">12:26:17    68 messages accepted   sending: <tspan class="warn">nothing for 15 s</tspan>   reading: <tspan class="warn">nothing for 15 s</tspan></text>
+<text x="28" y="508">12:26:18    68 messages accepted   sending: <tspan class="warn">nothing for 16 s</tspan>   reading: <tspan class="warn">nothing for 16 s</tspan></text>
+<text x="28" y="527">12:26:19    68 messages accepted   sending: <tspan class="warn">nothing for 17 s</tspan>   reading: <tspan class="warn">nothing for 17 s</tspan></text>
+<text x="28" y="546">12:26:20    68 messages accepted   sending: <tspan class="warn">nothing for 18 s</tspan>   reading: <tspan class="warn">nothing for 18 s</tspan></text>
+<text x="28" y="565">12:26:21    68 messages accepted   sending: <tspan class="warn">nothing for 19 s</tspan>   reading: <tspan class="warn">nothing for 19 s</tspan></text>
+<text x="28" y="584">12:26:22    68 messages accepted   sending: <tspan class="warn">nothing for 20 s</tspan>   reading: <tspan class="warn">nothing for 20 s</tspan></text>
+<text x="28" y="603">12:26:23    68 messages accepted   sending: <tspan class="warn">nothing for 21 s</tspan>   reading: <tspan class="warn">nothing for 21 s</tspan></text>
+<text x="28" y="622">12:26:24    68 messages accepted   sending: <tspan class="warn">nothing for 22 s</tspan>   reading: <tspan class="warn">nothing for 22 s</tspan></text>
+<text x="28" y="641">12:26:25    68 messages accepted   sending: <tspan class="warn">nothing for 23 s</tspan>   reading: <tspan class="warn">nothing for 23 s</tspan></text>
+<text x="28" y="660">12:26:26    68 messages accepted   sending: <tspan class="warn">nothing for 24 s</tspan>   reading: <tspan class="warn">nothing for 24 s</tspan></text>
+<text x="28" y="679">12:26:27    68 messages accepted   sending: <tspan class="warn">nothing for 25 s</tspan>   reading: <tspan class="warn">nothing for 25 s</tspan></text>
+<text x="28" y="698">12:26:28    68 messages accepted   sending: <tspan class="warn">nothing for 26 s</tspan>   reading: <tspan class="warn">nothing for 26 s</tspan></text>
+<text x="28" y="717">12:26:29    68 messages accepted   sending: <tspan class="warn">nothing for 27 s</tspan>   reading: <tspan class="warn">nothing for 27 s</tspan></text>
+<text x="28" y="736">12:26:30    68 messages accepted   sending: <tspan class="warn">nothing for 28 s</tspan>   reading: ok</text>
+<text x="28" y="755">12:26:31    68 messages accepted   sending: <tspan class="warn">nothing for 29 s</tspan>   reading: ok</text>
+<text x="28" y="774">12:26:32    68 messages accepted   sending: <tspan class="warn">nothing for 30 s</tspan>   reading: ok</text>
+<text x="28" y="793">12:26:33    76 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="812">12:26:34    84 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="831">12:26:35    88 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="850">12:26:36    96 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="869">12:26:37   100 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="888">12:26:38   104 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="907">12:26:39   112 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="926">12:26:40   120 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="945">12:26:41   128 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="964">12:26:42   128 messages accepted   sending: ok                 reading: ok</text>
+<text x="28" y="983">^C</text>
+<text x="28" y="1002">waiting for the last deliveries</text>
+<text x="28" y="1021">140 messages accepted, <tspan class="good">all of them are in the mailbox</tspan></text>
+<text x="28" y="1040">longest interruption: 30 s for sending, 28 s for reading</text>
+</g></svg>
+  <text x="28" y="253"><tspan class="soft">$ </tspan><tspan class="command">watch mailcow-failover status</tspan></text>
+  <text class="note" x="812" y="253">on the other mail server</text>
+  <svg y="263" width="840" height="209"><g class="status">
+<g transform="translate(0)">
+<text x="28" y="14"><tspan class="soft">Every 2.0s: mailcow-failover status                     lima-mailcow-b: Fri Dec 25 12:25:54 2026</tspan></text>
+<text x="28" y="52">lima-mailcow-b        standby      UpToDate  ready</text>
+<text x="28" y="71">lima-mailcow-a        <tspan class="good">active</tspan>       UpToDate  mailcow healthy for 2 min</text>
+<text x="28" y="90">lima-mailcow-witness  tie-breaker  -         connected</text>
+<text x="28" y="128">address  192.168.104.100/24</text>
+<text x="28" y="147">quorum   yes</text>
+<text x="28" y="185"><tspan class="good">ok  mail is running and a failover would work</tspan></text>
+</g>
+<g transform="translate(840)">
+<text x="28" y="14"><tspan class="soft">Every 2.0s: mailcow-failover status                     lima-mailcow-b: Fri Dec 25 12:25:59 2026</tspan></text>
+<text x="28" y="52">lima-mailcow-b        <tspan class="good">active</tspan>       UpToDate  mailcow starting for 11 s</text>
+<text x="28" y="71">lima-mailcow-a        unknown      DUnknown  not connected</text>
+<text x="28" y="90">lima-mailcow-witness  tie-breaker  -         connected</text>
+<text x="28" y="128">address  192.168.104.100/24</text>
+<text x="28" y="147">quorum   yes</text>
+<text x="28" y="185"><tspan class="bad">critical</tspan>  lima-mailcow-a is not connected, there is no second copy of new mail</text>
+<text x="28" y="204"><tspan class="warn">warning</tspan>   mailcow is starting</text>
+</g>
+<g transform="translate(1680)">
+<text x="28" y="14"><tspan class="soft">Every 2.0s: mailcow-failover status                     lima-mailcow-b: Fri Dec 25 12:26:24 2026</tspan></text>
+<text x="28" y="52">lima-mailcow-b        <tspan class="good">active</tspan>       UpToDate  mailcow starting for 20 s</text>
+<text x="28" y="71">lima-mailcow-a        unknown      DUnknown  not connected</text>
+<text x="28" y="90">lima-mailcow-witness  tie-breaker  -         connected</text>
+<text x="28" y="128">address  192.168.104.100/24</text>
+<text x="28" y="147">quorum   yes</text>
+<text x="28" y="185"><tspan class="bad">critical</tspan>  lima-mailcow-a is not connected, there is no second copy of new mail</text>
+<text x="28" y="204"><tspan class="warn">warning</tspan>   mailcow is starting</text>
+</g>
+<g transform="translate(2520)">
+<text x="28" y="14"><tspan class="soft">Every 2.0s: mailcow-failover status                     lima-mailcow-b: Fri Dec 25 12:26:32 2026</tspan></text>
+<text x="28" y="52">lima-mailcow-b        <tspan class="good">active</tspan>       UpToDate  mailcow healthy for 10 s</text>
+<text x="28" y="71">lima-mailcow-a        unknown      DUnknown  not connected</text>
+<text x="28" y="90">lima-mailcow-witness  tie-breaker  -         connected</text>
+<text x="28" y="128">address  192.168.104.100/24</text>
+<text x="28" y="147">quorum   yes</text>
+<text x="28" y="185"><tspan class="bad">critical</tspan>  lima-mailcow-a is not connected, there is no second copy of new mail</text>
+</g>
+</g></svg>
+  <path d="M28 506H812" stroke="#3d444d" stroke-width="4" stroke-linecap="round"/>
+  <rect class="film" x="28" y="504" width="784" height="4" rx="2" fill="#4493f8"/>
+  <circle cx="144" cy="506" r="5" fill="#ff7b72" stroke="#0d1117" stroke-width="2"/>
+  <circle cx="504" cy="506" r="5" fill="#56d364" stroke="#0d1117" stroke-width="2"/>
+  <text class="mark" x="144" y="529" text-anchor="middle">power cut</text>
+  <text class="mark" x="504" y="529" text-anchor="middle">mail flows again after 30 s</text>
+</svg>

@@ -7,7 +7,9 @@
 dies, a second one takes over: same address, same data, every message that was
 accepted. This takes about half a minute, and nobody has to get up for it.
 
-![Normally mail-a runs mailcow and DRBD copies every write to mail-b. When mail-a fails, mail-b runs mailcow with the same address and data.](docs/images/overview.svg)
+![Recording of a failover. The active mail server is switched off, and for 30 seconds nothing can be sent. Then the other server is active and mail flows again. All 140 accepted messages are in the mailbox.](docs/images/demo.svg)
+
+<p align="center"><sub>A real failover in the <a href="lab/README.md">lab</a>, shown three times as fast. You can repeat it with the same commands.</sub></p>
 
 - **Nothing gets lost.** While both servers are up, a message is only confirmed when
   it is on the disks of both.
@@ -19,6 +21,8 @@ accepted. This takes about half a minute, and nobody has to get up for it.
   anything on it.
 
 ## How it works
+
+![Normally mail-a runs mailcow and DRBD copies every write to mail-b. When mail-a fails, mail-b runs mailcow with the same address and data.](docs/images/overview.svg)
 
 [DRBD](https://linbit.com/drbd/) keeps the disks of both servers identical. A server
 may only write while it sees at least one of the other two, and only a server that may
@@ -69,8 +73,14 @@ lab/lab.sh up
 ansible-playbook -i lab/hosts.yml site.yml
 ```
 
-Then pull the plug with `limactl stop --force mailcow-a` and watch the other one
-take over. [More about the lab](lab/README.md)
+Then let somebody send and read mail all the time, and pull the plug:
+
+```sh
+lab/lab.sh mail                    # in one terminal
+limactl stop --force mailcow-a     # in another one
+```
+
+[More about the lab](lab/README.md)
 
 ## Set it up on your servers
 
