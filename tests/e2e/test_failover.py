@@ -240,6 +240,40 @@ def test_total_power_loss(cluster, mail, pair):
     mail.finish(settle=10)
 
 
+def test_failed_switchover(cluster):
+    """Neither server can start mailcow. When they can again, nobody has to help."""
+    cluster.wait_until_redundant()
+    old = cluster.active()
+    obstacle = "/run/systemd/system/mailcow-failover.service.d/e2e.conf"
+    for node in cluster.mail_nodes:
+        node.run(
+            f"printf '[Service]\\nExecStartPre=false\\n' > {obstacle}; systemctl daemon-reload"
+        )
+    try:
+        complaint = old.run("mailcow-failover switchover 2>&1", check=False, timeout=300)
+        assert "could not take over" in complaint
+    finally:
+        for node in cluster.mail_nodes:
+            node.run(f"rm {obstacle}; systemctl daemon-reload")
+    cluster.wait_until_redundant(timeout=120)
+
+
+def test_taken_port(cluster):
+    """Installing mailutils on the standby is enough to have a second mail server there."""
+    cluster.wait_until_redundant()
+    active = cluster.active()
+    cluster.other(active).run(
+        "systemd-run --collect --unit=e2e-port python3 -m http.server 25; sleep 1"
+    )
+    try:
+        for node in cluster.mail_nodes:
+            assert "25 (python3)" in node.run("mailcow-failover check", check=False)
+        assert "25 (python3)" in active.run("mailcow-failover switchover 2>&1", check=False)
+        assert cluster.active() is active
+    finally:
+        cluster.other(active).run("systemctl stop e2e-port")
+
+
 def test_outgoing_connections_come_from_the_cluster_address(cluster, mailbox):
     """Other mail servers check the PTR record of this address."""
     listener = (
