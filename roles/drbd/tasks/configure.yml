@@ -41,4 +41,3 @@
     group: root
     mode: "0600"
     validate: drbdadm --config-file %s sh-nop
-  notify: Apply DRBD config

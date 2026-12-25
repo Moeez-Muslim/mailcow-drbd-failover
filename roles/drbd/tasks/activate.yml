@@ -24,8 +24,21 @@
     enabled: true
     state: started
 
-- name: Apply config changes to the running device
+- name: Apply kernel settings now
   ansible.builtin.meta: flush_handlers
+
+# Every run, not only when this playbook changes a file: someone may have switched
+# quorum off by hand in an emergency, and a disk that was just prepared has to be
+# picked up even if the config file itself did not change.
+- name: See whether DRBD's settings match its config
+  ansible.builtin.command: drbdadm --dry-run adjust {{ drbd_resource }}
+  register: drbd_adjust_check
+  changed_when: false
+
+- name: Bring DRBD in line with its config
+  ansible.builtin.command: drbdadm adjust {{ drbd_resource }}
+  when: drbd_adjust_check.stdout | trim != ''
+  changed_when: true
 
 - name: Wait until all three nodes see each other
   ansible.builtin.command: drbdsetup status {{ drbd_resource }} --json

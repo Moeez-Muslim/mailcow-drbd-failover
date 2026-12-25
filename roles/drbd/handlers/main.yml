@@ -1,8 +1,4 @@
 ---
-- name: Apply DRBD config
-  ansible.builtin.command: drbdadm adjust {{ drbd_resource }}
-  changed_when: true
-
 - name: Apply kernel settings
   ansible.builtin.command: sysctl --load /etc/sysctl.d/60-mailcow-failover.conf
   changed_when: true
