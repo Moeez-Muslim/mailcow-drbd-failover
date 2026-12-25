@@ -661,11 +661,12 @@ def record_failover(cfg: Config, reason: str) -> None:
 def failover_would_help(cfg: Config) -> bool:
     """True if the other node is likely to do better than this one."""
     failovers = read_failovers(cfg)
-    if len(failovers) >= cfg.max_failovers:
+    both_failed = any(entry.get("from") == cfg.peer_name for entry in failovers)
+    if both_failed and len(failovers) >= cfg.max_failovers:
         log(
             f"already failed over {len(failovers)} times in the last "
-            f"{cfg.failover_window // 60} minutes, so the fault is probably not "
-            "in this node. Staying here.",
+            f"{cfg.failover_window // 60} minutes, and not only from here. The fault "
+            "is probably not in this node, so mailcow stays.",
             3,
         )
         return False

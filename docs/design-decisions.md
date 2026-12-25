@@ -152,9 +152,10 @@ first step of an endless loop if the server has a fault that comes and goes.
 ## Health problems move mail only as a last resort
 
 Restarting a container takes seconds, a failover takes half a minute. So the
-service first waits, then repairs, and only then moves. It asks the other server
-beforehand whether it is fit, and it does this at most twice an hour. Without that
-limit, a full disk or a broken update would send mail back and forth forever.
+service first waits, then repairs, and only then moves. Beforehand it asks the other
+server whether it is fit. If both have had such problems within the last hour, mail
+moves no more than twice. Without that limit, a full disk or a broken update would
+send it back and forth forever.
 
 ## A Python tool without dependencies
 

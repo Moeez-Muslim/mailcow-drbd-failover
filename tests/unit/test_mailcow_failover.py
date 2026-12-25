@@ -540,13 +540,14 @@ class TestEscalation:
 class TestFailoverWouldHelp:
     @pytest.fixture
     def ask(self, cfg, monkeypatch):
-        def answer(peer=None, says=None, failovers=0):
+        def answer(peer=None, says=None, failovers=()):
             def ask_peer(*_):
                 if says is None:
                     raise mf.FailoverError("connection refused")
                 return says
 
-            monkeypatch.setattr(mf, "read_failovers", lambda _: [{}] * failovers)
+            log = [{"from": node} for node in failovers]
+            monkeypatch.setattr(mf, "read_failovers", lambda _: log)
             monkeypatch.setattr(mf.Drbd, "read", classmethod(lambda *_: drbd(peer)))
             monkeypatch.setattr(mf, "ask_peer", ask_peer)
             return mf.failover_would_help(cfg)
@@ -577,8 +578,12 @@ class TestFailoverWouldHelp:
         assert ask(says=None)
 
     def test_stops_going_back_and_forth(self, ask):
-        assert ask(says=report("mail-b"), failovers=1)
-        assert not ask(says=report("mail-b"), failovers=2)
+        assert ask(says=report("mail-b"), failovers=["mail-b"])
+        assert not ask(says=report("mail-b"), failovers=["mail-a", "mail-b"])
+
+    def test_leaves_a_broken_node_every_time(self, ask):
+        """Somebody may have moved mail back before the cause was gone."""
+        assert ask(says=report("mail-b"), failovers=["mail-a"] * 5)
 
 
 class TestFailoverLog:

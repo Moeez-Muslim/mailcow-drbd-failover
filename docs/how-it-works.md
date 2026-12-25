@@ -114,8 +114,8 @@ leaves the problem to Docker and to mailcow's own watchdog. Then it runs
 `docker compose up`, which brings back anything that is missing. After 2 minutes
 it moves mailcow to the other server, provided that one is fit to take over.
 
-After two such moves within an hour it stays where it is. If mail is broken on
-both servers, moving it back and forth only adds downtime.
+If both servers have had such problems, it stays where it is after two moves within
+an hour. Moving mail back and forth would only add downtime.
 
 While one of mailcow's own scripts is running (`update.sh`,
 `backup_and_restore.sh`, `create_cold_standby.sh`) or maintenance mode is on,

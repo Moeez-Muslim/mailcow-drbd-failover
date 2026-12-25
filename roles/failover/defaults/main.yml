@@ -4,8 +4,8 @@
 failover_repair_after: 30
 failover_after: 120
 
-# A failover caused by bad health is not repeated more often than this. If mail
-# breaks on both nodes, moving it back and forth only adds downtime.
+# If mail breaks on both nodes, moving it back and forth only adds downtime. After
+# this many failovers because of bad health within so many seconds, it stays.
 failover_max_failovers: 2
 failover_window: 3600
 
