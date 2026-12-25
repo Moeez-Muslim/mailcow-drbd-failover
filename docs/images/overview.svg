@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 452" role="img" aria-labelledby="title desc">
+  <title id="title">Normal operation and failover</title>
+  <desc id="desc">On the left, clients reach mailcow on mail-a through the cluster address, and DRBD writes every block to the disks of mail-a and mail-b. On the right, mail-a has failed, and mail-b runs mailcow with the same address and the same data. A witness holds the third vote.</desc>
+  <style>
+    svg { --back: #f6f8fa; --edge: #d1d9e0; --card: #fff; --ink: #1f2328; --soft: #59636e; --live: #1a7f37; --run: #1a7f37; --mail: #0969da; --vip: #0969da; --disk: #ddf4ff; --dead: #cf222e }
+    @media (prefers-color-scheme: dark) {
+      svg { --back: #151b23; --edge: #3d444d; --card: #0d1117; --ink: #f0f6fc; --soft: #9198a1; --live: #3fb950; --run: #238636; --mail: #4493f8; --vip: #1f6feb; --disk: #121d2f; --dead: #f85149 }
+    }
+    text { font: 14px -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); text-anchor: middle }
+    .head { font-size: 16px; font-weight: 600; text-anchor: start }
+    .name { font-weight: 600 }
+    .small { font-size: 13px; fill: var(--soft) }
+    .on { fill: #fff; font-weight: 600 }
+    .box { fill: var(--card); stroke: var(--edge); stroke-width: 1.5 }
+    .live { stroke: var(--live); stroke-width: 2.5 }
+    .idle { fill: none; stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 5 4 }
+    .disk { fill: var(--disk); stroke: var(--mail); stroke-width: 1.5 }
+    .line { fill: none; stroke: var(--mail); stroke-width: 2.5 }
+    .vote { fill: none; stroke: var(--soft); stroke-width: 2; stroke-dasharray: 1 6; stroke-linecap: round }
+    .cross { stroke: var(--dead); stroke-width: 6; stroke-linecap: round }
+  </style>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="var(--mail)" d="M0 0 10 5 0 10z"/></marker>
+    <g id="disk"><path class="disk" d="M0 10v42a42 10 0 0 0 84 0v-42"/><ellipse class="disk" cx="42" cy="10" rx="42" ry="10"/></g>
+    <g id="clients"><rect class="box" x="88" width="190" height="34" rx="17"/><text x="183" y="22">Mail clients and servers</text></g>
+    <g id="witness"><rect class="box" x="123" width="120" height="50" rx="10"/><text class="name" x="183" y="21">witness</text><text class="small" x="183" y="39">third vote</text></g>
+    <g id="address"><rect width="112" height="28" rx="14" fill="var(--vip)"/><text class="on" x="56" y="19">192.0.2.10</text></g>
+    <g id="mailcow"><rect width="126" height="34" rx="6" fill="var(--run)"/><text class="on" x="63" y="22">mailcow</text></g>
+  </defs>
+  <rect x=".5" y=".5" width="839" height="451" rx="14" fill="var(--back)" stroke="var(--edge)"/>
+  <path d="M420 24V428" stroke="var(--edge)"/>
+
+  <g transform="translate(27 0)">
+    <text class="head" x="0" y="40">Every day</text>
+    <use href="#clients" y="62"/>
+    <path class="line" d="M183 97C183 126 78 104 78 132" marker-end="url(#tip)"/>
+    <rect class="box live" x="0" y="152" width="156" height="184" rx="10"/>
+    <use href="#address" x="22" y="138"/>
+    <text class="name" x="78" y="190">mail-a: active</text>
+    <use href="#mailcow" x="15" y="204"/>
+    <use href="#disk" x="36" y="256"/><text class="small" x="78" y="296">all data</text>
+    <rect class="box" x="210" y="152" width="156" height="184" rx="10"/>
+    <text class="name" x="288" y="190">mail-b: standby</text>
+    <rect class="idle" x="225" y="204" width="126" height="34" rx="6"/><text class="small" x="288" y="226">ready to start</text>
+    <use href="#disk" x="246" y="256"/><text class="small" x="288" y="296">all data</text>
+    <path class="line" d="M124 290H237" marker-end="url(#tip)"/>
+    <text class="small" x="183" y="279">DRBD</text>
+    <path class="vote" d="M78 342 140 376M288 342 226 376"/>
+    <use href="#witness" y="378"/>
+  </g>
+
+  <g transform="translate(447 0)">
+    <text class="head" x="0" y="40">Half a minute after mail-a failed</text>
+    <use href="#clients" y="62"/>
+    <path class="line" d="M183 97C183 126 288 104 288 132" marker-end="url(#tip)"/>
+    <g opacity=".4">
+      <rect class="box" x="0" y="152" width="156" height="184" rx="10"/>
+      <rect class="idle" x="15" y="204" width="126" height="34" rx="6"/>
+      <use href="#disk" x="36" y="256"/>
+    </g>
+    <text class="name" x="78" y="190" style="fill: var(--dead)">mail-a: down</text>
+    <path class="cross" d="M54 226 102 274M102 226 54 274"/>
+    <rect class="box live" x="210" y="152" width="156" height="184" rx="10"/>
+    <use href="#address" x="232" y="138"/>
+    <text class="name" x="288" y="190">mail-b: active</text>
+    <use href="#mailcow" x="225" y="204"/>
+    <use href="#disk" x="246" y="256"/><text class="small" x="288" y="296">all data</text>
+    <path class="vote" d="M288 342 226 376"/>
+    <text class="small" x="318" y="376">2 of 3 votes</text>
+    <use href="#witness" y="378"/>
+  </g>
+</svg>

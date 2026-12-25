@@ -7,7 +7,7 @@
 dies, a second one takes over: same address, same data, every message that was
 accepted. This takes about half a minute, and nobody has to get up for it.
 
-![Normally mail-a runs mailcow and DRBD copies every write to mail-b. When mail-a fails, mail-b runs mailcow with the same address and data.](docs/overview.svg)
+![Normally mail-a runs mailcow and DRBD copies every write to mail-b. When mail-a fails, mail-b runs mailcow with the same address and data.](docs/images/overview.svg)
 
 - **Nothing gets lost.** While both servers are up, a message is only confirmed when
   it is on the disks of both.
