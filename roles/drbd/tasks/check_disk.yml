@@ -7,12 +7,15 @@
        drbdmeta {{ drbd_minor }} v09 {{ drbd_disk | quote }} internal dstate < /dev/null > /dev/null 2>&1
     then
       echo drbd
-    else
-      blkid --probe --output value --match-tag TYPE --match-tag PTTYPE {{ drbd_disk | quote }}
+      exit
     fi
+    blkid --probe --output value --match-tag TYPE --match-tag PTTYPE {{ drbd_disk | quote }}
+    code=$?
+    # 2 means that blkid recognises nothing, which is not the same as empty.
+    [ $code -eq 2 ] || exit $code
+    cmp --quiet --bytes=1048576 /dev/zero {{ drbd_disk | quote }} || echo data of an unknown kind
   register: drbd_disk_content
   changed_when: false
-  failed_when: drbd_disk_content.rc not in [0, 2]
 
 - name: Refuse to touch a disk that is in use
   ansible.builtin.assert:
@@ -20,6 +23,7 @@
     fail_msg: >-
       {{ drbd_disk }} on {{ inventory_hostname }} already contains
       "{{ drbd_disk_content.stdout | trim | replace('\n', ', ') }}". Nothing was changed.
-      Set drbd_disk to an empty disk or partition. If this really is the right one,
-      clear it yourself with: wipefs --all {{ drbd_disk }}
+      Set drbd_disk to an empty disk or partition. If this really is the right one and
+      nothing on it is needed any more, erase it yourself with:
+      wipefs --all {{ drbd_disk }} && dd if=/dev/zero of={{ drbd_disk }} bs=1M count=1
     quiet: true
