@@ -274,6 +274,41 @@ def test_taken_port(cluster):
         cluster.other(active).run("systemctl stop e2e-port")
 
 
+@pytest.mark.parametrize("address", ["192.0.2.10/24", "2001:db8::10/64"])
+def test_neighbours_learn_the_new_place(cluster, address):
+    """Three network namespaces play the old server, the new one and their router.
+
+    The lab's own network drops IPv6 multicast, so the other tests cannot show this.
+    Without the announcement, the router took about 40 seconds to find the new server.
+    """
+    script = """
+        set -e
+        trap 'for name in router old new; do ip netns delete e2e-$name; done' EXIT
+        for name in router old new; do ip netns add e2e-$name; done
+        ip -n e2e-router link add switch type bridge
+        ip -n e2e-router link set switch up
+        ip -n e2e-router address add 192.0.2.1/24 dev switch
+        ip -n e2e-router address add 2001:db8::1/64 dev switch nodad
+        for name in old new; do
+            ip -n e2e-router link add $name type veth peer name eth0 netns e2e-$name
+            ip -n e2e-router link set $name master switch up
+            ip netns exec e2e-$name sysctl --quiet net.ipv6.conf.eth0.accept_dad=0
+            ip -n e2e-$name link set eth0 up
+        done
+        take() {
+            code='import runpy, sys
+runpy.run_path("/usr/local/sbin/mailcow-failover")["add_address"]("eth0", sys.argv[1])'
+            ip netns exec e2e-$1 python3 -c "$code" $address
+        }
+        take old
+        ip netns exec e2e-router ping -c 1 -W 1 ${address%/*}
+        ip -n e2e-old link set eth0 down
+        take new
+        ip netns exec e2e-router ping -c 1 -W 1 ${address%/*}
+    """
+    cluster.mail_nodes[0].run(f"address={address}\n{script}")
+
+
 def test_outgoing_connections_come_from_the_cluster_address(cluster, mailbox):
     """Other mail servers check the PTR record of this address."""
     listener = (
