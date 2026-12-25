@@ -157,6 +157,28 @@ server whether it is fit. If both have had such problems within the last hour, m
 moves no more than twice. Without that limit, a full disk or a broken update would
 send it back and forth forever.
 
+## An `ok` has to be true
+
+A false alarm is annoying. A false `ok` is worse, because nobody looks any further, and
+the truth only comes out when the first server is dead. In the lab, all of these once
+got an `ok`:
+
+- Somebody installs `mailutils` on the standby. That brings Postfix along, which takes
+  port 25, and mailcow cannot start there.
+- A firewall separates the standby from the witness, but not from the active server.
+  When that one fails, the standby is alone and has no majority.
+- The installation was interrupted at the wrong moment, and drbd-reactor on the second
+  server had never read its configuration.
+
+No server can see all of this by itself. So each of them reports what it needs, what
+it has and whom it can reach, and `check` compares the two reports. The answer is the
+same on both.
+
+There are certainly cases it does not know yet, and it does not replace ordinary
+monitoring. It will not notice that the system disk of the standby is full, for
+example. The only complete test is a switchover, and updating Ubuntu is a good
+occasion for one.
+
 ## A Python tool without dependencies
 
 The logic on the servers is one file that only needs what Ubuntu brings along. It

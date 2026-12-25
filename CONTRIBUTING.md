@@ -41,6 +41,8 @@ ones that fit your change.
 
 - **DRBD decides who is active.** Nothing else may.
 - **No accepted message may get lost.** When in doubt, stop mail.
+- **`check` never says `ok` if a failover would fail.** If you find such a case,
+  please report it, even if you do not know how to fix it.
 - **The tool on the servers has no dependencies**, only Python from Ubuntu.
 - **mailcow's own files stay as they are**, so its updates and documentation
   keep working.
