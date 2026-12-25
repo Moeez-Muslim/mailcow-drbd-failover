@@ -1,10 +1,10 @@
 # {{ ansible_managed }}
 # Not enabled on purpose: drbd-reactor mounts this on the active node only.
+# There is no Type= either. If it did not match the disk, no node could mount it.
 [Unit]
 Description=Replicated mailcow storage
 
 [Mount]
 What=/dev/drbd{{ drbd_minor }}
 Where={{ mailcow_mountpoint }}
-Type={{ mailcow_filesystem }}
 Options=noatime
