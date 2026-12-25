@@ -183,13 +183,15 @@ def test_disk_failure(cluster, mail, pair):
 
 
 def test_standby_loss(cluster, mail, pair):
-    """Standby loses power."""
+    """Standby crashes."""
     active, standby = pair
-    standby.detach(CRASH)
+    # A virtual machine can reboot in less time than one check takes. After a kernel
+    # panic it waits first, here for long enough that nobody can miss it.
+    standby.detach("sysctl --write kernel.panic=45; echo c > /proc/sysrq-trigger")
     cluster.wait_for(
         lambda: "is not connected" in active.run("mailcow-failover check", check=False),
         "an alarm about the missing standby",
-        90,
+        40,
     )
     assert mail.finish()["smtp_outage"] < 20
     assert cluster.active() is active
@@ -203,7 +205,7 @@ def test_witness_loss(cluster, mail, pair):
         cluster.wait_for(
             lambda: "tie-breaker" in active.run("mailcow-failover check", check=False),
             "a warning about the missing tie-breaker",
-            90,
+            60,
         )
         assert mail.finish()["smtp_outage"] < 15
         assert cluster.active() is active
