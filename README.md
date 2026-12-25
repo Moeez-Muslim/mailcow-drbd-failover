@@ -1,17 +1,127 @@
 # mailcow-drbd-failover
 
-Automatic failover for [mailcow](https://github.com/mailcow/mailcow-dockerized),
-built on DRBD 9 and drbd-reactor and deployed with Ansible.
+[![CI](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml/badge.svg)](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml)
+[![Failover tests](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml/badge.svg)](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml)
 
-Two mail servers hold identical copies of all mail data. One runs mailcow, the
-other stands by. If the active server dies, the standby takes over the data, the
-IP address and the mail stack on its own. A small third machine acts as
-tie-breaker, so a network fault can never leave both servers active.
+**Automatic failover for [mailcow](https://mailcow.email).** When the mail server
+dies, a second one takes over: same address, same data, every message that was
+accepted. This takes about half a minute, and nobody has to get up for it.
 
-**Status:** under construction. Nothing here is ready for use yet.
+![Normally mail-a runs mailcow and DRBD copies every write to mail-b. When mail-a fails, mail-b runs mailcow with the same address and data.](docs/overview.svg)
 
-This is a community project. It is not affiliated with or supported by the
-mailcow project.
+- **Nothing gets lost.** While both servers are up, a message is only confirmed when
+  it is on the disks of both.
+- **Never two active servers.** A small third machine has the deciding vote, so a
+  broken cable cannot split the mail between the two.
+- **mailcow stays as it is.** Its code is not modified, and its updates, scripts and
+  documentation keep working.
+- **One Ansible playbook** sets it all up. It refuses to use a disk if it finds
+  anything on it.
+
+## What a mail user notices
+
+The [tests](tests/e2e/test_failover.py) send and read mail without a pause while
+they break something. Then they compare what the server had accepted with what is
+in the mailbox.
+
+| What happens | No sending for | No reading for | Messages accepted | Lost |
+| --- | --- | --- | --- | --- |
+| Planned switchover | 30 s | 28 s | 116 | 0 |
+| Active server loses power | 29 s | 27 s | 104 | 0 |
+| Active server loses its network | 28 s | 26 s | 131 | 0 |
+| Active server is rebooted | 30 s | 28 s | 84 | 0 |
+| Both mail servers lose power | 34 s | 31 s | 104 | 0 |
+| Docker stops working on the active server | 144 s | 140 s | 116 | 0 |
+| Postfix container disappears | 37 s | 0 s | 60 | 0 |
+| Our own service crashes | 30 s | 28 s | 108 | 0 |
+| Disk of the active server fails | 2 s | 0 s | 83 | 0 |
+| Standby crashes | 7 s | 7 s | 250 | 0 |
+| Tie-breaker is gone | 2 s | 0 s | 80 | 0 |
+| Cluster address is removed | 2 s | 1 s | 68 | 0 |
+
+Measured on three virtual machines on a laptop, with a single small mailbox. GitHub
+repeats all of this [every week](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml).
+
+If Docker or a container fails, the service first tries to repair it. Only when that
+has not helped for two minutes does it move mail to the other server.
+
+## Try it on your computer
+
+With [Lima](https://lima-vm.io) on macOS or Linux, this creates three virtual
+machines and installs everything on them:
+
+```sh
+git clone https://github.com/Moeez-Muslim/mailcow-drbd-failover
+cd mailcow-drbd-failover
+lab/lab.sh up
+ansible-playbook -i lab/hosts.yml site.yml
+```
+
+Then pull the plug with `limactl stop --force mailcow-a` and watch the other one
+take over. [More about the lab](lab/README.md)
+
+## Set it up on your servers
+
+You need two servers for mail with an empty disk each, a very small third one, and a
+free IP address in their network. Fill in a copy of `inventory/example` and run
+
+```sh
+ansible-playbook -i inventory/production site.yml
+```
+
+The [installation guide](docs/installation.md) has the details, and
+[Migration](docs/migration.md) explains how to move an existing mailcow into the
+cluster.
+
+Afterwards, `mailcow-failover status` tells you whether a failover would work right
+now, and `mailcow-failover check` tells your monitoring system:
+
+```console
+# mailcow-failover status
+mail-a   active       UpToDate  mailcow healthy for 3 d
+mail-b   standby      UpToDate  ready
+witness  tie-breaker  -         connected
+
+address  192.0.2.10/24
+quorum   yes
+
+ok  mail is running and a failover would work
+```
+
+## What it does not do
+
+- **It is no backup.** A deleted mailbox is deleted on both disks at once.
+- **It is not without interruption.** Connections break, and new ones wait for
+  about half a minute.
+- **It does not work in most clouds.** The address moves by ARP and NDP, which
+  needs your own hardware, a normal hypervisor or a rented rack.
+- **It does not protect against losing a whole site.** Every write waits for the
+  other server, so both have to be close to each other.
+- **Only Ubuntu 24.04 is tested**, on amd64 and arm64.
+
+## Other ways to do it
+
+| | |
+| --- | --- |
+| **mailcow's [cold standby](https://docs.mailcow.email/backup_restore/b_n_r-coldstandby/)** | Copies everything to a second server on a schedule. Much simpler, and works over any distance. You switch over by hand and lose what has arrived since the last copy. |
+| **High availability in the hypervisor** | Proxmox, VMware and others restart the whole virtual machine on another host. If you already have shared storage, this may be all you need. It does not notice when mailcow is broken inside a virtual machine that is running. |
+| **Active on both servers** | Not possible with mailcow. Dovecot 2.4 [no longer has](https://doc.dovecot.org/main/installation/upgrade/2.3-to-2.4.html) the replicator this was built on. |
+
+## Documentation
+
+- [How it works](docs/how-it-works.md)
+- [Installation](docs/installation.md)
+- [Migration](docs/migration.md) from an existing mailcow
+- [Operations](docs/operations.md): updates, backups, monitoring, replacing servers
+- [Troubleshooting](docs/troubleshooting.md)
+- [Design decisions](docs/design-decisions.md), and what went wrong before them
+- [Contributing](CONTRIBUTING.md) and [security](SECURITY.md)
+
+This is a young project. It has been broken on purpose many times in a lab, but it
+has not seen years of production. Test it with your own setup before you rely on
+it.
+
+It is a community project and not affiliated with mailcow, LINBIT or Docker.
 
 ## License
 
