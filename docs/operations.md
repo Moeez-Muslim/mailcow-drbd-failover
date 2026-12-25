@@ -58,6 +58,20 @@ different time.
 Updating Docker restarts all containers. Do it on the standby first, then switch
 over.
 
+## Updating this project
+
+Read the [release notes](https://github.com/Moeez-Muslim/mailcow-drbd-failover/releases)
+first. Then get the new version on your own computer and run the playbook again:
+
+```sh
+git fetch --tags
+git checkout <version>
+ansible-playbook -i inventory/production site.yml
+```
+
+Your inventory stays as it is, because Git ignores it. mailcow keeps running, and the
+service that watches it continues as the new version.
+
 ## Maintenance mode
 
 Use it when you stop containers on purpose:

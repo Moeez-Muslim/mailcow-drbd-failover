@@ -58,10 +58,13 @@ address do not change in a failover.
 ## Install
 
 ```sh
-git clone https://github.com/Moeez-Muslim/mailcow-drbd-failover
+git clone --branch v0.1.0 https://github.com/Moeez-Muslim/mailcow-drbd-failover
 cd mailcow-drbd-failover
 cp -r inventory/example inventory/production
 ```
+
+This is the latest [release](https://github.com/Moeez-Muslim/mailcow-drbd-failover/releases).
+The `main` branch can contain changes that are not finished.
 
 Fill in the addresses and disks in `inventory/production/hosts.yml` and the name
 and cluster address in `inventory/production/group_vars/all.yml`. Git ignores
