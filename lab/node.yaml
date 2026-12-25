@@ -28,3 +28,10 @@ provision:
       YAML
       chmod 600 /etc/netplan/60-lab.yaml
       netplan apply
+  # To cloud-init every start of a Lima machine is the first one of a new machine. It
+  # would make new SSH host keys, and the servers would not trust each other any more.
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      echo 'ssh_deletekeys: false' > /etc/cloud/cloud.cfg.d/99-keep-host-keys.cfg
