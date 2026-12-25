@@ -1,7 +1,13 @@
-# mailcow-drbd-failover
+<p align="center">
+  <img src="docs/images/banner.svg" width="840" alt="mailcow-drbd-failover: when the mail server dies, the other one takes over">
+</p>
 
-[![CI](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml/badge.svg)](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml)
-[![Failover tests](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml/badge.svg)](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml)
+<p align="center">
+  <a href="https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml"><img src="https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml"><img src="https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml/badge.svg" alt="Failover tests"></a>
+  <a href="https://github.com/Moeez-Muslim/mailcow-drbd-failover/releases"><img src="https://img.shields.io/github/v/release/Moeez-Muslim/mailcow-drbd-failover" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Moeez-Muslim/mailcow-drbd-failover" alt="License"></a>
+</p>
 
 **Automatic failover for [mailcow](https://mailcow.email).** When the mail server
 dies, a second one takes over: same address, same data, every message that was
@@ -120,10 +126,12 @@ ok  mail is running and a failover would work
 - **It does not protect against losing a whole site.** Every write waits for the
   other server, so both have to be close to each other.
 - **Only Ubuntu 24.04 is tested**, on amd64 and arm64.
+- **It has not seen years of production yet.** It has been broken on purpose many times,
+  but in a lab. Test it with your own setup before you rely on it.
 
 ## Other ways to do it
 
-| | |
+| Alternative | What to expect |
 | --- | --- |
 | **mailcow's [cold standby](https://docs.mailcow.email/backup_restore/b_n_r-coldstandby/)** | Copies everything to a second server on a schedule. Much simpler, and works over any distance. You switch over by hand and lose what has arrived since the last copy. |
 | **High availability in the hypervisor** | Proxmox, VMware and others restart the whole virtual machine on another host. If you already have shared storage, this may be all you need. It does not notice when mailcow is broken inside a virtual machine that is running. |
@@ -139,12 +147,7 @@ ok  mail is running and a failover would work
 - [Design decisions](docs/design-decisions.md), and what went wrong before them
 - [Contributing](CONTRIBUTING.md) and [security](SECURITY.md)
 
-This is a young project. It has been broken on purpose many times in a lab, but it
-has not seen years of production. Test it with your own setup before you rely on
-it.
-
-It is a community project and not affiliated with mailcow, LINBIT or Docker.
-
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is a community project and not affiliated with mailcow, LINBIT or
+Docker.

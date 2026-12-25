@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 220" role="img" aria-labelledby="title">
+  <title id="title">mailcow-drbd-failover: when the mail server dies, the other one takes over</title>
+  <style>
+    svg { --back: #f6f8fa; --edge: #d1d9e0; --card: #fff; --ink: #1f2328; --soft: #59636e; --live: #1a7f37; --mail: #0969da; --dead: #cf222e; --glow: #dafbe1 }
+    @media (prefers-color-scheme: dark) {
+      svg { --back: #151b23; --edge: #3d444d; --card: #0d1117; --ink: #f0f6fc; --soft: #9198a1; --live: #3fb950; --mail: #4493f8; --dead: #f85149; --glow: #12261e }
+    }
+    text { font-family: -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .name { font-size: 35px; font-weight: 700; letter-spacing: -.7px }
+    .line { font-size: 17.5px; fill: var(--soft) }
+    .chip { font-size: 13px; font-weight: 600; fill: var(--soft); text-anchor: middle }
+    .pill { fill: var(--card); stroke: var(--edge) }
+    .server { fill: var(--card); stroke: var(--frame); stroke-width: 2.5 }
+    .slot { fill: var(--fill); stroke: var(--frame); stroke-width: 1.5 }
+    .lamp { fill: var(--lamp) }
+    .bar { stroke: var(--frame); stroke-width: 3; stroke-linecap: round }
+    .up { --frame: var(--live); --lamp: var(--live); --fill: var(--glow) }
+    .down { --frame: var(--edge); --lamp: var(--dead); --fill: var(--back) }
+    .way { fill: none; stroke: var(--mail); stroke-width: 2.5; stroke-dasharray: 1 8; stroke-linecap: round }
+    .letter { fill: var(--mail); stroke: var(--back); stroke-width: 3 }
+    .flap { fill: none; stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+  </style>
+  <defs>
+    <g id="server">
+      <rect class="server" width="108" height="112" rx="10"/>
+      <g id="unit"><rect class="slot" x="12" y="12" width="84" height="24" rx="5"/><circle class="lamp" cx="25" cy="24" r="4"/><path class="bar" d="M58 24h26"/></g>
+      <use href="#unit" y="32"/><use href="#unit" y="64"/>
+    </g>
+  </defs>
+  <rect x=".5" y=".5" width="839" height="219" rx="14" fill="var(--back)" stroke="var(--edge)"/>
+  <text class="name" x="40" y="88">mailcow-drbd-failover</text>
+  <text class="line" x="41" y="121">When the mail server dies, the other one takes over.</text>
+  <g transform="translate(41 146)">
+    <rect class="pill" width="70" height="26" rx="13"/><text class="chip" x="35" y="17.500">DRBD 9</text>
+    <rect class="pill" x="80" width="106" height="26" rx="13"/><text class="chip" x="133" y="17.500">drbd-reactor</text>
+    <rect class="pill" x="196" width="74" height="26" rx="13"/><text class="chip" x="233" y="17.500">Ansible</text>
+  </g>
+  <g class="down" transform="translate(538 76)"><use href="#server"/></g>
+  <g class="up" transform="translate(692 76)"><use href="#server"/></g>
+  <path class="way" d="M592 62C612 22 690 14 722 38"/>
+  <g transform="translate(720 34)"><rect class="letter" width="52" height="36" rx="6"/><path class="flap" d="M8 10 26 23 44 10"/></g>
+</svg>
