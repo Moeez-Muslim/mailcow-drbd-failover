@@ -1,11 +1,11 @@
 ---
 # One virtual machine of the lab, see lab.sh.
 minimumLimaVersion: 2.0.0
-base: template:ubuntu-24.04
+# Just the image. template:ubuntu-24.04 would also give it your home directory to read.
+base: template:_images/ubuntu-24.04
 memory: 3GiB
 cpus: 3
 disk: 30GiB
-mounts: []
 containerd:
   system: false
   user: false
