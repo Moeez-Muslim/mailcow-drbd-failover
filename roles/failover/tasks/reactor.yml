@@ -2,6 +2,8 @@
 - name: Install drbd-reactor
   ansible.builtin.apt:
     name: drbd-reactor
+  retries: 3
+  delay: 20
 
 - name: Create its config directory
   ansible.builtin.file:

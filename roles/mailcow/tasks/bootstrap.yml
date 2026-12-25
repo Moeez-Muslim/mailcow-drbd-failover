@@ -31,6 +31,8 @@
         dest: "{{ mailcow_mountpoint }}/mailcow-dockerized"
         version: "{{ mailcow_branch }}"
         update: false
+      retries: 3
+      delay: 20
 
     - name: Generate mailcow.conf with fresh passwords
       ansible.builtin.command:
@@ -47,10 +49,13 @@
     - name: Set our options
       ansible.builtin.import_tasks: options.yml
 
+    # Hundreds of requests to two registries. Another try only fetches what is missing.
     - name: Download mailcow's images, which takes a few minutes
       ansible.builtin.command:
         cmd: docker compose pull --quiet
         chdir: "{{ mailcow_directory }}"
+      retries: 3
+      delay: 20
       changed_when: true
 
   always:

@@ -25,6 +25,12 @@ mokutil --import /var/lib/shim-signed/mok/MOK.der
 It asks for a password that you make up. Reboot, choose *Enroll MOK* on the
 console, enter the password, and run the playbook again.
 
+**"Failed to update apt cache"**: a package source does not answer. Ansible does not
+say which one, but `apt-get update` on that server does. LINBIT's packages come from
+`ppa.launchpadcontent.net` and Docker's from `download.docker.com`. mailcow itself
+needs `github.com`, `ghcr.io` and Docker Hub. A firewall has to let all of them
+through.
+
 **"already contains …"**: the disk in `drbd_disk` is not empty. The playbook
 never overwrites anything. If it is the right disk and you do not need what is on
 it, erase it with the command in the message. `wipefs --all` alone is not enough,

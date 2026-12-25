@@ -6,6 +6,8 @@
     name: python3-debian
     update_cache: true
     cache_valid_time: 3600
+  retries: 3
+  delay: 20
 
 - name: Add LINBIT's DRBD repository
   ansible.builtin.deb822_repository:
@@ -27,6 +29,8 @@
   ansible.builtin.apt:
     name: "{{ ['linux-headers-' ~ ansible_facts['kernel']] + drbd_header_metapackages }}"
     update_cache: true
+  retries: 3
+  delay: 20
   vars:
     drbd_header_metapackages: >-
       {{ drbd_kernel_packages.stdout_lines
@@ -39,6 +43,8 @@
     name:
       - drbd-dkms
       - drbd-utils
+  retries: 3
+  delay: 20
 
 - name: Load the DRBD module
   ansible.builtin.command: modprobe drbd

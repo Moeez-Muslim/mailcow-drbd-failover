@@ -15,6 +15,8 @@
           - python3-debian
         update_cache: true
         cache_valid_time: 3600
+      retries: 3
+      delay: 20
 
     - name: Add the Docker repository
       ansible.builtin.deb822_repository:
@@ -25,6 +27,8 @@
         components: stable
         architectures: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
         signed_by: https://download.docker.com/linux/ubuntu/gpg
+      retries: 3
+      delay: 20
 
     - name: Install Docker Engine and the Compose plugin
       ansible.builtin.apt:
@@ -34,6 +38,8 @@
           - containerd.io
           - docker-compose-plugin
         update_cache: true
+      retries: 3
+      delay: 20
 
 # mailcow edits daemon.json by itself when IPv6 settings are missing, and then
 # restarts Docker. Writing the file here keeps both nodes the same and stops

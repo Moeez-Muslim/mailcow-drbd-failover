@@ -11,9 +11,9 @@
   become: true
   any_errors_fatal: true
   module_defaults:
-    # A new server is often busy with its first updates.
-    ansible.builtin.apt: &wait_for_other_updates
-      lock_timeout: 600
+    ansible.builtin.apt: &patience
+      lock_timeout: 600  # A new server is often busy with its first updates.
+      update_cache_retries: 1  # Our tasks are repeated as a whole, that is enough.
   roles:
     - drbd
 
@@ -22,7 +22,7 @@
   become: true
   any_errors_fatal: true
   module_defaults:
-    ansible.builtin.apt: *wait_for_other_updates
+    ansible.builtin.apt: *patience
   roles:
     - docker
     - mailcow

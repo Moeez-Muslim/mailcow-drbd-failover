@@ -74,7 +74,7 @@ ansible-playbook -i inventory/production site.yml
 The playbook checks everything it can before it changes anything. It stops if it
 finds anything on a disk, a port is taken, a server already has mailcow or another
 machine uses the cluster address. It can be run again at any time, for example
-after changing a setting.
+after changing a setting or when a download has failed.
 
 At the end it shows the state of the cluster:
 

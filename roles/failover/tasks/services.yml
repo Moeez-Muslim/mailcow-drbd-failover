@@ -5,6 +5,8 @@
       - iproute2
       - iputils-ping
       - nftables
+  retries: 3
+  delay: 20
 
 - name: Install the failover tool
   ansible.builtin.copy:

@@ -7,6 +7,8 @@
       - jq
       - openssl
       - "{{ 'xfsprogs' if mailcow_filesystem == 'xfs' else 'e2fsprogs' }}"
+  retries: 3
+  delay: 20
 
 - name: Create the mount point
   ansible.builtin.file:
