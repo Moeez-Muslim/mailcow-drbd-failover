@@ -10,6 +10,10 @@
   hosts: mail_nodes:witness
   become: true
   any_errors_fatal: true
+  module_defaults:
+    # A new server is often busy with its first updates.
+    ansible.builtin.apt: &wait_for_other_updates
+      lock_timeout: 600
   roles:
     - drbd
 
@@ -17,6 +21,8 @@
   hosts: mail_nodes
   become: true
   any_errors_fatal: true
+  module_defaults:
+    ansible.builtin.apt: *wait_for_other_updates
   roles:
     - docker
     - mailcow
