@@ -58,6 +58,7 @@ def report(node, **changes):
         "version": "0.1.0",
         "docker": "29.10.2",
         "drbd_module": "9.3.4",
+        "unconnected": [],
         "quorum": "majority",
         "stack": {},
         "service": "active" if changes.get("stack") else "inactive",
@@ -816,7 +817,6 @@ class TestAssessment:
     @pytest.mark.parametrize(
         ("changes", "text"),
         [
-            ({"state": drbd(witness_connected=False)}, "tie-breaker witness is not connected"),
             ({"there": None}, "cannot reach mail-b over SSH"),
             ({"there": report("mail-b", docker="28.0.0")}, "mail-a has 29.10.2, mail-b has 28.0.0"),
             ({"there": report("mail-b", maintenance="testing")}, "maintenance on mail-b: testing"),
@@ -846,6 +846,26 @@ class TestAssessment:
         assert port.blocks_move
         assert "mail-b lacks 1 current images" in image.text
         assert image.severity is mf.Severity.WARNING
+
+    @pytest.mark.parametrize(
+        ("here", "there", "text"),
+        [
+            (True, True, None),
+            (False, False, "tie-breaker witness is not connected, the next failure stops mail"),
+            (True, False, "mail-b is not connected to tie-breaker witness, so it cannot run "
+                          "mailcow without mail-a"),
+            (False, True, "mail-a is not connected to tie-breaker witness, so it cannot run "
+                          "mailcow without mail-b"),
+        ],
+    )  # fmt: skip
+    def test_both_need_the_tie_breaker(self, assess, here, there, text):
+        """The connection that a failover needs is one the active node does not see."""
+        found = assess(
+            here=report("mail-a", stack=stack(), unconnected=[] if here else ["witness"]),
+            there=report("mail-b", unconnected=[] if there else ["witness"]),
+        )
+        assert [item.text for item in found] == ([text] if text else [])
+        assert all(item.severity is mf.Severity.WARNING for item in found)
 
     def test_worst_comes_first(self, assess):
         found = assess(there=report("mail-b", docker=None, maintenance="testing"))

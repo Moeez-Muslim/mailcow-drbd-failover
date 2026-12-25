@@ -1547,6 +1547,7 @@ def local_report(cfg: Config) -> dict[str, Any]:
         "version": __version__,
         "docker": None,
         "drbd_module": None,
+        "unconnected": [],
         "quorum": None,
         "stack": read_stack_state(),
         "service": None,
@@ -1561,6 +1562,9 @@ def local_report(cfg: Config) -> dict[str, Any]:
     }
     with contextlib.suppress(OSError):
         report["drbd_module"] = Path("/sys/module/drbd/version").read_text().strip()
+    with contextlib.suppress(FailoverError):
+        peers = Drbd.read(cfg).peers
+        report["unconnected"] = [peer.name for peer in peers if not peer.connected]
     with contextlib.suppress(FailoverError):
         settings = json.loads(run(["drbdsetup", "show", cfg.resource, "--json"], timeout=10))
         report["quorum"] = settings[0]["options"]["quorum"]
@@ -1640,8 +1644,18 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
             f"the disk on {cfg.peer_name} is {describe_disk(peer.disk, peer)}",
             blocks_move=True,
         )
+    reports = [report for report in (here, there) if report]
     for other in drbd.peers:
-        if other.name != cfg.peer_name and not other.connected:
+        if other.name == cfg.peer_name:
+            continue
+        alone = [item["node"] for item in reports if other.name in item.get("unconnected", ())]
+        rest = [item["node"] for item in reports if item["node"] not in alone]
+        if alone and rest:
+            warning(
+                f"{alone[0]} is not connected to tie-breaker {other.name}, so it cannot run "
+                f"mailcow without {rest[0]}"
+            )
+        elif alone:
             warning(f"tie-breaker {other.name} is not connected, the next failure stops mail")
 
     active = here if drbd.active else there
@@ -1686,7 +1700,7 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
                 )
     if here.get("takeover_problem"):
         critical(f"{here['node']}: {here['takeover_problem']}")
-    for report in filter(None, (here, there)):
+    for report in reports:
         if report is not active and report.get("addresses"):
             critical(f"{report['node']} is not active but has {', '.join(report['addresses'])}")
         if report.get("quorum") == "off":

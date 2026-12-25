@@ -137,9 +137,10 @@ itself failed, as Nagios, Icinga, Zabbix and Checkmk expect it.
 `mailcow-failover status --json` has all the details.
 
 It reports what would make the *next* failover go wrong: a standby that is not
-connected or not in sync, a missing witness, a Docker that is not running, images
-that are not there yet, a program that has taken one of mailcow's ports, a volume
-that is not on the replicated disk, or a kernel without DRBD 9.
+connected or not in sync, a witness that one of them cannot reach, a Docker that is
+not running, images that are not there yet, a program that has taken one of
+mailcow's ports, a volume that is not on the replicated disk, or a kernel without
+DRBD 9.
 
 ## Replacing a server
 
