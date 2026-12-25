@@ -56,23 +56,23 @@ has not helped for two minutes does it move mail to the other server.
 
 | What happens | No sending for | No reading for | Messages accepted | Lost |
 | --- | --- | --- | --- | --- |
-| Active server loses power | 27 s | 25 s | 112 | 0 |
-| Active server loses its network | 32 s | 29 s | 112 | 0 |
-| Active server is rebooted | 29 s | 26 s | 100 | 0 |
-| Planned switchover | 32 s | 29 s | 124 | 0 |
-| Both mail servers lose power | 32 s | 29 s | 115 | 0 |
-| Our own service crashes | 32 s | 30 s | 100 | 0 |
-| Postfix container disappears | 39 s | 0 s | 68 | 0 |
-| Docker stops working on the active server | 154 s | 150 s | 97 | 0 |
-| Standby crashes | 6 s | 0 s | 116 | 0 |
-| Cluster address is removed | 2 s | 1 s | 60 | 0 |
-| Disk of the active server fails | 1 s | 0 s | 80 | 0 |
-| Tie-breaker is gone | 1 s | 0 s | 80 | 0 |
+| Active server loses power | 27 s | 25 s | 137 | 0 |
+| Active server loses its network | 28 s | 26 s | 109 | 0 |
+| Active server is rebooted | 31 s | 29 s | 120 | 0 |
+| Planned switchover | 30 s | 28 s | 101 | 0 |
+| Both mail servers lose power | 32 s | 29 s | 192 | 0 |
+| Our own service crashes | 30 s | 28 s | 108 | 0 |
+| Postfix container disappears | 36 s | 1 s | 152 | 0 |
+| Docker stops working on the active server | 145 s | 143 s | 85 | 0 |
+| Standby crashes | 5 s | 0 s | 149 | 0 |
+| Cluster address is removed | 1 s | 0 s | 96 | 0 |
+| Disk of the active server fails | 2 s | 0 s | 96 | 0 |
+| Tie-breaker is gone | 2 s | 0 s | 94 | 0 |
 
 </details>
 
 Measured with version 0.1.0 on three virtual machines on a laptop, with a single small
-mailbox. GitHub repeats all of this
+mailbox. The times differ by a few seconds from run to run. GitHub repeats all of this
 [every week](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml).
 
 ## Try it on your computer

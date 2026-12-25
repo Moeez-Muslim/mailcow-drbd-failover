@@ -15,40 +15,40 @@
   <rect x=".5" y=".5" width="839" height="441" rx="14" fill="var(--back)" stroke="var(--edge)"/>
   <text class="title" x="28" y="42">For how long no mail could be sent</text>
   <text class="event" x="314" y="84">Active server loses power</text>
-  <path d="M326 72h70q4 0 4 4v7q0 4 -4 4h-70z"/>
-  <text class="value" x="409" y="84">27 s</text>
+  <path d="M326 72h74q4 0 4 4v7q0 4 -4 4h-74z"/>
+  <text class="value" x="413" y="84">27 s</text>
   <text class="event" x="314" y="113">Active server loses its network</text>
-  <path d="M326 101h83q4 0 4 4v7q0 4 -4 4h-83z"/>
-  <text class="value" x="422" y="113">32 s</text>
+  <path d="M326 101h77q4 0 4 4v7q0 4 -4 4h-77z"/>
+  <text class="value" x="416" y="113">28 s</text>
   <text class="event" x="314" y="142">Active server is rebooted</text>
-  <path d="M326 130h75q4 0 4 4v7q0 4 -4 4h-75z"/>
-  <text class="value" x="414" y="142">29 s</text>
+  <path d="M326 130h86q4 0 4 4v7q0 4 -4 4h-86z"/>
+  <text class="value" x="425" y="142">31 s</text>
   <text class="event" x="314" y="171">Planned switchover</text>
   <path d="M326 159h83q4 0 4 4v7q0 4 -4 4h-83z"/>
-  <text class="value" x="422" y="171">32 s</text>
+  <text class="value" x="422" y="171">30 s</text>
   <text class="event" x="314" y="200">Both mail servers lose power</text>
-  <path d="M326 188h83q4 0 4 4v7q0 4 -4 4h-83z"/>
-  <text class="value" x="422" y="200">32 s</text>
+  <path d="M326 188h89q4 0 4 4v7q0 4 -4 4h-89z"/>
+  <text class="value" x="428" y="200">32 s</text>
   <text class="event" x="314" y="229">Our own service crashes</text>
   <path d="M326 217h83q4 0 4 4v7q0 4 -4 4h-83z"/>
-  <text class="value" x="422" y="229">32 s</text>
+  <text class="value" x="422" y="229">30 s</text>
   <text class="event" x="314" y="258">Postfix container disappears</text>
-  <path d="M326 246h102q4 0 4 4v7q0 4 -4 4h-102z"/>
-  <text class="value" x="441" y="258">39 s</text>
+  <path d="M326 246h100q4 0 4 4v7q0 4 -4 4h-100z"/>
+  <text class="value" x="439" y="258">36 s</text>
   <text class="event" x="314" y="287">Docker stops working on the active server</text>
   <path d="M326 275h416q4 0 4 4v7q0 4 -4 4h-416z"/>
-  <text class="value" x="755" y="287">154 s</text>
+  <text class="value" x="755" y="287">145 s</text>
   <text class="event" x="314" y="316">Standby crashes</text>
-  <path d="M326 304h12q4 0 4 4v7q0 4 -4 4h-12z"/>
-  <text class="value" x="351" y="316">6 s</text>
+  <path d="M326 304h10q4 0 4 4v7q0 4 -4 4h-10z"/>
+  <text class="value" x="349" y="316">5 s</text>
   <text class="event" x="314" y="345">Cluster address is removed</text>
-  <path d="M326 333h1q4 0 4 4v7q0 4 -4 4h-1z"/>
-  <text class="value" x="340" y="345">2 s</text>
+  <path d="M326 333h0q3 0 3 3v9q0 3 -3 3h-0z"/>
+  <text class="value" x="338" y="345">1 s</text>
   <text class="event" x="314" y="374">Disk of the active server fails</text>
-  <path d="M326 362h0q3 0 3 3v9q0 3 -3 3h-0z"/>
-  <text class="value" x="338" y="374">1 s</text>
+  <path d="M326 362h2q4 0 4 4v7q0 4 -4 4h-2z"/>
+  <text class="value" x="341" y="374">2 s</text>
   <text class="event" x="314" y="403">Tie-breaker is gone</text>
-  <path d="M326 391h0q3 0 3 3v9q0 3 -3 3h-0z"/>
-  <text class="value" x="338" y="403">1 s</text>
+  <path d="M326 391h2q4 0 4 4v7q0 4 -4 4h-2z"/>
+  <text class="value" x="341" y="403">2 s</text>
   <line x1="326" y1="65" x2="326" y2="413"/>
 </svg>
