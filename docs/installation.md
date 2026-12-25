@@ -58,8 +58,9 @@ address do not change in a failover.
 ## Install
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Moeez-Muslim/mailcow-drbd-failover
+git clone https://github.com/Moeez-Muslim/mailcow-drbd-failover
 cd mailcow-drbd-failover
+git checkout v0.1.0
 cp -r inventory/example inventory/production
 ```
 
