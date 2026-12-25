@@ -61,6 +61,9 @@ def report(node, **changes):
         "quorum": "majority",
         "stack": {},
         "service": "active" if changes.get("stack") else "inactive",
+        "listening": [["0.0.0.0", "22", "sshd"]],
+        "images": {},
+        "needs": None,
         "maintenance": None,
         "kernel_problem": None,
         "takeover_problem": None,
@@ -546,6 +549,8 @@ class TestFailoverWouldHelp:
                     raise mf.FailoverError("connection refused")
                 return says
 
+            model = {"services": {"postfix-mailcow": {"ports": [{"published": "25"}]}}}
+            monkeypatch.setattr(mf, "compose_model", lambda _: model)
             log = [{"from": node} for node in failovers]
             monkeypatch.setattr(mf, "read_failovers", lambda _: log)
             monkeypatch.setattr(mf.Drbd, "read", classmethod(lambda *_: drbd(peer)))
@@ -569,6 +574,7 @@ class TestFailoverWouldHelp:
             {"docker": None},
             {"outside": False},
             {"takeover_problem": "drbd-reactor is not running"},
+            {"listening": [["127.0.0.1", "25", "master"]]},
         ],
     )
     def test_peer_that_would_not_do_better(self, ask, obstacle):
@@ -696,11 +702,9 @@ class TestAnnouncements:
 class TestAssessment:
     @pytest.fixture
     def assess(self, cfg):
-        def run(state=None, here=None, there=None, missing=()):
-            view = mf.Overview(
-                state or drbd(), here or report("mail-a", stack=stack()), there, missing
-            )
-            return mf.assess(cfg, view)
+        def run(state=None, here=None, there=None):
+            here = here or report("mail-a", stack=stack())
+            return mf.assess(cfg, mf.Overview(state or drbd(), here, there))
 
         return run
 
@@ -813,7 +817,6 @@ class TestAssessment:
         ("changes", "text"),
         [
             ({"state": drbd(witness_connected=False)}, "tie-breaker witness is not connected"),
-            ({"missing": ["mariadb:10.11"]}, "lacks 1 current images"),
             ({"there": None}, "cannot reach mail-b over SSH"),
             ({"there": report("mail-b", docker="28.0.0")}, "mail-a has 29.10.2, mail-b has 28.0.0"),
             ({"there": report("mail-b", maintenance="testing")}, "maintenance on mail-b: testing"),
@@ -824,9 +827,66 @@ class TestAssessment:
         assert [item.severity.name for item in found] == ["WARNING"]
         assert text in found[0].text
 
+    @pytest.mark.parametrize("asked_on", ["mail-a", "mail-b"])
+    def test_both_know_what_the_standby_lacks(self, assess, asked_on):
+        needs = {"ports": [["", "25"]], "images": {"mariadb:10.11": "new", "redis:7": "same"}}
+        active = report("mail-a", stack=stack(), needs=needs)
+        idle = report(
+            "mail-b",
+            listening=[["127.0.0.1", "25", "master"]],
+            images={"mariadb:10.11": "old", "redis:7": "same"},
+        )
+        if asked_on == "mail-a":
+            port, image = assess(here=active, there=idle)
+        else:
+            state = drbd(standby(role="Primary"), role="Secondary")
+            port, image = assess(state, here=idle, there=active)
+        assert "mail-b, because other programs use its ports: 25 (master)" in port.text
+        assert port.severity is mf.Severity.CRITICAL
+        assert port.blocks_move
+        assert "mail-b lacks 1 current images" in image.text
+        assert image.severity is mf.Severity.WARNING
+
     def test_worst_comes_first(self, assess):
         found = assess(there=report("mail-b", docker=None, maintenance="testing"))
         assert [item.severity.name for item in found] == ["CRITICAL", "WARNING"]
+
+
+class TestPorts:
+    def test_reads_what_ss_prints(self, monkeypatch):
+        """Taken from a standby on which somebody had installed mailutils."""
+        output = """\
+LISTEN 0      100          0.0.0.0:25 0.0.0.0:* users:(("master",pid=4765,fd=13))
+LISTEN 0      4096         0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=2031),("systemd",pid=1,fd=9))
+LISTEN 0      4096   127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=466,fd=17))
+LISTEN 0      100             [::]:25    [::]:* users:(("master",pid=4765,fd=14))
+LISTEN 0      4096               *:80       *:*
+"""
+        monkeypatch.setattr(mf, "run", lambda *_, **__: output)
+        assert mf.listening_programs() == [
+            ("0.0.0.0", "25", "master"),
+            ("0.0.0.0", "22", "sshd"),
+            ("127.0.0.53%lo", "53", "systemd-resolve"),
+            ("::", "25", "master"),
+            ("*", "80", "unknown"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("wanted", "taken", "conflicts"),
+        [
+            (("", "25"), ("127.0.0.1", "25", "master"), ["25 (master)"]),
+            (("192.0.2.10", "80"), ("*", "80", "nginx"), ["80 (nginx)"]),
+            (("192.0.2.10", "80"), ("192.0.2.11", "80", "nginx"), []),
+            (("", "25"), ("0.0.0.0", "22", "sshd"), []),
+        ],
+    )
+    def test_same_port_and_overlapping_address(self, wanted, taken, conflicts):
+        assert mf.port_conflicts([wanted], [taken]) == conflicts
+
+    def test_names_every_port_once(self):
+        wanted = [("", "110"), ("", "25"), ("127.0.0.1", "13306")]
+        taken = [("0.0.0.0", "110", "x"), ("0.0.0.0", "25", "master"), ("::", "25", "master")]
+        assert mf.port_conflicts(wanted, taken) == ["25 (master)", "110 (x)"]
 
 
 class TestTakeoverProblem:

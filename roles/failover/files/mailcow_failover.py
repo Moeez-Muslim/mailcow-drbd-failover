@@ -684,7 +684,11 @@ def failover_would_help(cfg: Config) -> bool:
         # Mail is already down here and the disk over there is good.
         log(f"cannot ask {cfg.peer_name} how it is doing, trying it anyway: {error}", 4)
         return True
+    busy: list[str] = []
+    with contextlib.suppress(FailoverError, ValueError):
+        busy = port_conflicts(published_ports(compose_model(cfg)), report.get("listening") or [])
     obstacles = [
+        f"other programs use mailcow's ports: {', '.join(busy)}" if busy else None,
         "Docker is not running" if not report.get("docker") else None,
         f"it cannot reach {cfg.ping_address}" if report.get("outside") is False else None,
         report.get("takeover_problem"),
@@ -1164,16 +1168,22 @@ HOLD_TABLE = "inet mailcow-failover"
 HOLD_SECONDS = 60
 
 
-def client_ports(model: dict[str, Any]) -> list[str]:
-    """The ports mailcow publishes to the outside, as set in mailcow.conf."""
+def published_ports(model: dict[str, Any]) -> list[tuple[str, str]]:
+    """Address and port of all that mailcow listens on, as set in mailcow.conf."""
     return sorted(
         {
-            str(port["published"])
+            (port.get("host_ip") or "", str(port["published"]))
             for service in model["services"].values()
             for port in service.get("ports") or []
-            if port.get("published") and not (port.get("host_ip") or "").startswith("127.")
+            if port.get("published")
         }
     )
+
+
+def client_ports(model: dict[str, Any]) -> list[str]:
+    """The ports that can be reached from outside."""
+    ports = published_ports(model)
+    return sorted({port for address, port in ports if not address.startswith("127.")})
 
 
 def hold_rules(cfg: Config, ports: Sequence[str]) -> str:
@@ -1497,6 +1507,39 @@ def takeover_problem(cfg: Config) -> str | None:
     return None
 
 
+def listening_programs() -> list[tuple[str, str, str]]:
+    """Address, port and name of all programs here that wait for TCP connections."""
+    options = ["--no-header", "--listening", "--tcp", "--numeric", "--processes"]
+    found = []
+    for line in run(["ss", *options], timeout=10).splitlines():
+        address, _, port = line.split()[3].rpartition(":")
+        program = re.search(r'"([^"]+)"', line)
+        found.append((address.strip("[]"), port, program[1] if program else "unknown"))
+    return found
+
+
+def port_conflicts(
+    wanted: Iterable[Sequence[str]], listening: Iterable[Sequence[str]]
+) -> list[str]:
+    """Ports that mailcow could not use on a server, and the program that has them."""
+    everywhere = ("", "*", "0.0.0.0", "::")
+    taken = {
+        int(port): program
+        for address, port in wanted
+        for other, used, program in listening
+        if port == used and (address == other or address in everywhere or other in everywhere)
+    }
+    return [f"{port} ({program})" for port, program in sorted(taken.items())]
+
+
+def requirements(cfg: Config, images: dict[str, str]) -> dict[str, Any]:
+    """What the other node must have to run the mailcow that runs here."""
+    return {
+        "ports": published_ports(compose_model(cfg)),
+        "images": {name: images[name] for name in stack_images(cfg) if name in images},
+    }
+
+
 def local_report(cfg: Config) -> dict[str, Any]:
     """What this node knows about itself."""
     report: dict[str, Any] = {
@@ -1507,6 +1550,9 @@ def local_report(cfg: Config) -> dict[str, Any]:
         "quorum": None,
         "stack": read_stack_state(),
         "service": None,
+        "listening": [],
+        "images": None,
+        "needs": None,
         "maintenance": maintenance_reason(cfg),
         "kernel_problem": next_kernel_problem(),
         "takeover_problem": takeover_problem(cfg),
@@ -1522,9 +1568,14 @@ def local_report(cfg: Config) -> dict[str, Any]:
         show = ["systemctl", "show", "--value", "--property=ActiveState"]
         report["service"] = run([*show, "mailcow-failover.service"], timeout=10).strip()
     with contextlib.suppress(FailoverError):
+        report["listening"] = listening_programs()
+    with contextlib.suppress(FailoverError, ValueError):
         report["docker"] = run(
             ["docker", "version", "--format", "{{.Server.Version}}"], timeout=10
         ).strip()
+        report["images"] = local_images()
+        if report["stack"]:
+            report["needs"] = requirements(cfg, report["images"])
     return report
 
 
@@ -1535,7 +1586,6 @@ class Overview:
     drbd: Drbd
     here: dict[str, Any]
     there: dict[str, Any] | None
-    missing_images: Sequence[str] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1559,14 +1609,9 @@ def look_around(cfg: Config) -> Overview:
     drbd = Drbd.read(cfg)
     here = local_report(cfg)
     try:
-        there = ask_peer(cfg, "report")
+        return Overview(drbd, here, ask_peer(cfg, "report"))
     except (FailoverError, ValueError):
         return Overview(drbd, here, None)
-    missing: list[str] = []
-    if drbd.active and there.get("docker"):
-        with contextlib.suppress(FailoverError, ValueError):
-            missing = outdated_images(stack_images(cfg), local_images(), ask_peer(cfg, "images"))
-    return Overview(drbd, here, there, missing)
 
 
 def assess(cfg: Config, view: Overview) -> list[Finding]:
@@ -1653,11 +1698,23 @@ def assess(cfg: Config, view: Overview) -> list[Finding]:
             warning(f"maintenance on {report['node']}: {report['maintenance']}")
         if report.get("kernel_problem"):
             warning(f"{report['node']}: {report['kernel_problem']}")
-    if view.missing_images:
-        warning(
-            f"{cfg.peer_name} lacks {len(view.missing_images)} current images, "
-            "a failover would have to download them"
-        )
+    idle = there if drbd.active else here
+    needs = (active or {}).get("needs")
+    if needs and idle:
+        busy = port_conflicts(needs["ports"], idle.get("listening") or [])
+        if busy:
+            critical(
+                f"mailcow cannot start on {idle['node']}, because other programs use its "
+                f"ports: {', '.join(busy)}",
+                blocks_move=True,
+            )
+        wanted, present = needs["images"], idle.get("images")
+        missing = [] if present is None else outdated_images(wanted, wanted, present)
+        if missing:
+            warning(
+                f"{idle['node']} lacks {len(missing)} current images, "
+                "a failover would have to download them"
+            )
     return sorted(found, key=lambda finding: -finding.severity)
 
 
