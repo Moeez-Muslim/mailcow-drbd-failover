@@ -7,6 +7,9 @@ over IMAP alongside. When its input is closed it stops, waits for the queue to
 be delivered and compares: every message that was answered with "250" has to be
 in the mailbox. The result is one JSON object on standard output.
 
+With --watch it is made for people: it shows every second what gets through, and
+Ctrl-C stops it.
+
 Only needs the Python standard library.
 """
 
@@ -146,6 +149,36 @@ def errors(workers):
     )
 
 
+def watch(smtp, imap, begun):
+    """Show every second what gets through, until somebody presses Ctrl-C."""
+
+    def state(workers):
+        silence = time.monotonic() - max(successes(workers), default=begun)
+        return "ok" if silence < 2 else f"nothing for {silence:.0f} s"
+
+    with contextlib.suppress(KeyboardInterrupt):
+        while True:
+            time.sleep(1)
+            print(
+                f"{time.strftime('%H:%M:%S')}  {len(successes(smtp)):4} messages accepted"
+                f"   sending: {state(smtp):18} reading: {state(imap)}",
+                flush=True,
+            )
+    print("\nwaiting for the last deliveries")
+
+
+def in_words(result):
+    if result["lost"]:
+        fate = f"{len(result['lost'])} of them are LOST"
+    else:
+        fate = "all of them are in the mailbox"
+    return (
+        f"{result['accepted']} messages accepted, {fate}\n"
+        f"longest interruption: {result['smtp_outage']:.0f} s for sending, "
+        f"{result['imap_outage']:.0f} s for reading"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", required=True)
@@ -154,6 +187,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=3, help="for a connection")
     parser.add_argument("--patience", type=float, default=15, help="for an answer")
     parser.add_argument("--drain", type=float, default=120, help="wait this long for deliveries")
+    parser.add_argument("--watch", action="store_true", help="show what happens until Ctrl-C")
     options = parser.parse_args()
 
     run = uuid.uuid4().hex[:10]
@@ -165,7 +199,10 @@ def main():
     begun = time.monotonic()
     for worker in smtp + imap:
         worker.start()
-    sys.stdin.read()
+    if options.watch:
+        watch(smtp, imap, begun)
+    else:
+        sys.stdin.read()
 
     # Go on until both have worked once more, so that every outage has an end.
     asked = time.monotonic()
@@ -205,7 +242,7 @@ def main():
         "drain_errors": drain_errors,
         "drain_seconds": time.monotonic() - stopped,
     }
-    print(json.dumps(result))
+    print(in_words(result) if options.watch else json.dumps(result))
 
 
 if __name__ == "__main__":
