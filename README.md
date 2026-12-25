@@ -44,28 +44,36 @@ Most of the time goes into starting mailcow:
 
 The [tests](tests/e2e/test_failover.py) send and read mail without a pause while
 they break something. Then they compare what the server had accepted with what is
-in the mailbox.
+in the mailbox. **No accepted message was lost in any of them.**
 
-| What happens | No sending for | No reading for | Messages accepted | Lost |
-| --- | --- | --- | --- | --- |
-| Planned switchover | 30 s | 28 s | 116 | 0 |
-| Active server loses power | 29 s | 27 s | 104 | 0 |
-| Active server loses its network | 28 s | 26 s | 131 | 0 |
-| Active server is rebooted | 30 s | 28 s | 84 | 0 |
-| Both mail servers lose power | 34 s | 31 s | 104 | 0 |
-| Docker stops working on the active server | 144 s | 140 s | 116 | 0 |
-| Postfix container disappears | 37 s | 0 s | 60 | 0 |
-| Our own service crashes | 30 s | 28 s | 108 | 0 |
-| Disk of the active server fails | 2 s | 0 s | 83 | 0 |
-| Standby crashes | 7 s | 7 s | 250 | 0 |
-| Tie-breaker is gone | 2 s | 0 s | 80 | 0 |
-| Cluster address is removed | 2 s | 1 s | 68 | 0 |
-
-Measured on three virtual machines on a laptop, with a single small mailbox. GitHub
-repeats all of this [every week](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml).
+![Bar chart of the seconds without sending. The numbers are in the table below.](docs/images/outages.svg)
 
 If Docker or a container fails, the service first tries to repair it. Only when that
 has not helped for two minutes does it move mail to the other server.
+
+<details>
+<summary>All numbers, also for reading</summary>
+
+| What happens | No sending for | No reading for | Messages accepted | Lost |
+| --- | --- | --- | --- | --- |
+| Active server loses power | 27 s | 25 s | 112 | 0 |
+| Active server loses its network | 32 s | 29 s | 112 | 0 |
+| Active server is rebooted | 29 s | 26 s | 100 | 0 |
+| Planned switchover | 32 s | 29 s | 124 | 0 |
+| Both mail servers lose power | 32 s | 29 s | 115 | 0 |
+| Our own service crashes | 32 s | 30 s | 100 | 0 |
+| Postfix container disappears | 39 s | 0 s | 68 | 0 |
+| Docker stops working on the active server | 154 s | 150 s | 97 | 0 |
+| Standby crashes | 6 s | 0 s | 116 | 0 |
+| Cluster address is removed | 2 s | 1 s | 60 | 0 |
+| Disk of the active server fails | 1 s | 0 s | 80 | 0 |
+| Tie-breaker is gone | 1 s | 0 s | 80 | 0 |
+
+</details>
+
+Measured with version 0.1.0 on three virtual machines on a laptop, with a single small
+mailbox. GitHub repeats all of this
+[every week](https://github.com/Moeez-Muslim/mailcow-drbd-failover/actions/workflows/failover.yml).
 
 ## Try it on your computer
 
