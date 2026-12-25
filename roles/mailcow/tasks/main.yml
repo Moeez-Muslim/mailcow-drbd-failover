@@ -7,24 +7,34 @@
   register: mailcow_drbd_role
   changed_when: false
 
-- name: Remember the active node
-  ansible.builtin.set_fact:
-    mailcow_active_node: >-
-      {{ groups['mail_nodes'] | map('extract', hostvars)
-         | selectattr('mailcow_drbd_role.stdout', 'equalto', 'Primary')
-         | map(attribute='inventory_hostname') | first | default('none') }}
+- name: See who has mounted the disk
+  ansible.builtin.command: mountpoint --quiet {{ mailcow_mountpoint }}
+  register: mailcow_mounted
+  changed_when: false
+  failed_when: mailcow_mounted.rc not in [0, 32]
 
 - name: See whether the cluster has been set up before
   ansible.builtin.stat:
     path: /etc/drbd-reactor.d/{{ drbd_resource }}.toml
   register: mailcow_cluster_config
 
+- name: Remember the active node, and whether this is the first installation
+  ansible.builtin.set_fact:
+    mailcow_active_node: >-
+      {{ groups['mail_nodes'] | map('extract', hostvars)
+         | selectattr('mailcow_drbd_role.stdout', 'equalto', 'Primary')
+         | selectattr('mailcow_mounted.rc', 'equalto', 0)
+         | map(attribute='inventory_hostname') | first | default('none') }}
+    mailcow_is_new: >-
+      {{ groups['mail_nodes']
+         | map('extract', hostvars, ['mailcow_cluster_config', 'stat', 'exists']) is not any }}
+
 - name: Install mailcow on the replicated disk
   ansible.builtin.include_tasks: bootstrap.yml
   when:
     - inventory_hostname == groups['mail_nodes'][0]
     - mailcow_active_node == 'none'
-    - groups['mail_nodes'] | map('extract', hostvars, ['mailcow_cluster_config', 'stat', 'exists']) is not any
+    - mailcow_is_new | bool
 
 - name: Keep mailcow.conf up to date on the active node
   ansible.builtin.include_tasks: options.yml

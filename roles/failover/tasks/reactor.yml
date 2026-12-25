@@ -18,15 +18,13 @@
     owner: root
     group: root
     mode: "0644"
-  register: failover_reactor_config
   notify: Reload drbd-reactor
 
 # The first node already has the images. The other one gets them from it.
 - name: Let the first node start the first time
   when:
-    - failover_reactor_config is changed
+    - mailcow_is_new | bool
     - inventory_hostname == groups['mail_nodes'][0]
-    - mailcow_active_node == 'none'
   block:
     # Its package has already started it, but without this config.
     - name: Restart drbd-reactor there
@@ -74,3 +72,13 @@
     - name: Show it
       ansible.builtin.debug:
         msg: "{{ failover_summary.stdout_lines }}"
+
+- name: Ask for another run if mailcow.conf is not up to date yet
+  ansible.builtin.fail:
+    msg: >-
+      Mail is running. But no server was active when the playbook got to mailcow.conf,
+      so your settings for it are not applied yet. Run the playbook once more.
+  run_once: true
+  when:
+    - mailcow_active_node == 'none'
+    - not mailcow_is_new | bool
