@@ -853,6 +853,35 @@ class TestTakeoverProblem:
         assert "still blocked" in problem(load="masked")
 
 
+class TestNextKernel:
+    @pytest.fixture
+    def problem(self, monkeypatch, tmp_path):
+        """What is said about these files in /boot, if one kernel has no DRBD 9."""
+
+        def run(files, without):
+            def modinfo(argv, **_):
+                if argv[2] == without:
+                    raise mf.FailoverError("modinfo: ERROR: Module drbd not found.")
+                return "9.3.4\n"
+
+            for name in files:
+                (tmp_path / name).touch()
+            monkeypatch.setattr(mf, "BOOT_DIR", tmp_path)
+            monkeypatch.setattr(mf, "run", modinfo)
+            return mf.next_kernel_problem()
+
+        return run
+
+    def test_the_highest_version_is_next(self, problem):
+        files = ["vmlinuz-6.8.0-99-generic", "vmlinuz-6.8.0-106-generic", "initrd.img-6.8.0-107"]
+        assert problem(files, without="6.8.0-99-generic") is None
+        assert "6.8.0-106-generic has no DRBD 9" in problem(files, without="6.8.0-106-generic")
+
+    def test_needs_no_link_to_the_newest_kernel(self, problem):
+        """It is optional, and /boot itself may be missing after a crash."""
+        assert problem([], without="vmlinuz") is None
+
+
 def test_status_table(cfg):
     here = report("mail-a", stack=stack(since=time.time() - 7500))
     view = mf.Overview(drbd(), here, report("mail-b"))

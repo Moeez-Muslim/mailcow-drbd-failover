@@ -25,6 +25,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -45,6 +46,7 @@ __version__ = "0.1.0"
 CONFIG_FILE = Path("/etc/mailcow-failover/config.toml")
 SSH_KEY = Path("/etc/mailcow-failover/id_ed25519")
 KNOWN_HOSTS = Path("/etc/mailcow-failover/known_hosts")
+BOOT_DIR = Path("/boot")
 PEER_USER = "mailcow-failover"
 # What one node may ask of the other. The sudo rules list the same commands.
 PEER_VERBS = ("report", "images", "load-images", "drop-old-images")
@@ -1452,8 +1454,14 @@ class Severity(enum.IntEnum):
 
 def next_kernel_problem() -> str | None:
     """Notice a new kernel that would boot without DRBD 9."""
+
+    def by_version(name: str) -> list[str | int]:
+        return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+    # Like GRUB, take the highest version. A link to it in /boot is optional.
+    installed = [path.name.removeprefix("vmlinuz-") for path in BOOT_DIR.glob("vmlinuz-*")]
+    kernel = max(installed, key=by_version, default=os.uname().release)
     try:
-        kernel = Path("/boot/vmlinuz").resolve().name.removeprefix("vmlinuz-")
         version = run(["modinfo", "-k", kernel, "-F", "version", "drbd"], timeout=10).strip()
     except FailoverError:
         version = ""
