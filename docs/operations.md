@@ -133,8 +133,11 @@ CRITICAL - mail-b is not connected, there is no second copy of new mail
 ```
 
 The exit code is 0 for OK, 1 for a warning, 2 for critical and 3 if the check
-itself failed, as Nagios, Icinga, Zabbix and Checkmk expect it.
-`mailcow-failover status --json` has all the details.
+itself failed. Nagios, Icinga and Checkmk understand that. For other systems there is
+`mailcow-failover status --json` with all the details.
+
+Both servers give the same answer as long as they can reach each other. Ask both
+anyway, because a dead server cannot answer.
 
 It reports what would make the *next* failover go wrong: a standby that is not
 connected or not in sync, a witness that one of them cannot reach, a Docker that is
