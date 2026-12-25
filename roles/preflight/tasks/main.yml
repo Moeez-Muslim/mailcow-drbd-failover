@@ -113,10 +113,16 @@
         set -o pipefail
         ss --no-header --listening --tcp --numeric --processes |
           awk '{ port = $4; sub(/.*:/, "", port); print port, $6 }' |
-          grep --extended-regexp '^(25|80|110|143|443|465|587|993|995|4190) ' |
+          grep --extended-regexp '^({{ preflight_ports_needed | join('|') }}) ' |
           grep --invert-match --extended-regexp '"(dockerd|docker-proxy)"' | sort --unique
       args:
         executable: /bin/bash
+      vars:
+        # In mailcow.conf each of these can also have an address in front of it.
+        preflight_ports_needed: >-
+          {{ preflight_default_ports | combine(mailcow_conf) | dict2items
+             | selectattr('key', 'in', preflight_default_ports)
+             | map(attribute='value') | map('string') | map('regex_replace', '.*:', '') }}
       register: preflight_ports
       changed_when: false
       failed_when: preflight_ports.rc > 1
