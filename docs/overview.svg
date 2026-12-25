@@ -21,6 +21,7 @@
     .down { fill: #cf222e; font-weight: 600 }
     @media (prefers-color-scheme: dark) {
       text { fill: #f0f6fc }
+      .h { fill: #8b949e } /* has no box behind it, and the page can still be white */
       .small { fill: #9198a1 }
       .box { fill: #151b23; stroke: #3d444d }
       .live { stroke: #3fb950 }
